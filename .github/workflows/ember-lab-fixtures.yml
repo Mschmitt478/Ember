@@ -1,0 +1,20 @@
+name: Ember lab fixture preflight
+
+on:
+  pull_request:
+    branches: [lab/m0-bootstrap, lab/integration]
+    paths: ['scripts/lab/**', 'src/**/DBCRequired.h', '.github/workflows/ember-lab-fixtures.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Test fixture preflight without game assets
+        run: python3 -m unittest discover -s scripts/lab -v
