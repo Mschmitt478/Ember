@@ -19,3 +19,29 @@ Finish the current ticket before implementing a dependent ticket. The worker may
 - **Review:** open the draft's **Files changed** and **Checks**. A green build alone does not prove that Fusion boots or a client can enter the world. The owner decides whether to merge or ask for changes.
 - **Pause:** pause the Ember nightly task in ChatGPT Scheduled. This stops future worker runs; it does not cancel an already running GitHub Actions job. Cancel that under Actions if needed.
 - **Release:** build only from a recorded green commit. Client files, extracted game data and credentials stay out of GitHub and public CI. Transfer a separately verified build manually to the isolated R210; deployment is outside the nightly task.
+
+## Run the M0b database smoke test
+
+From this checkout on modern Linux, use Python 3.8 or newer and a working
+Docker or Podman engine. No XP client, game files, R210 connection, or existing
+database is needed. Run:
+
+```sh
+python3 scripts/lab/db_smoke.py                  # Docker
+python3 scripts/lab/db_smoke.py --engine podman # rootless Podman on Bazzite
+```
+
+The first run fetches the upstream Compose file's MySQL 8.0 image if absent.
+Run on a modern machine with the image cached if disconnected. The command
+prints the exact local image ID and uses it for both runs. Each database gets
+a new temporary container, no host mounts or port publishing, no network,
+and a RAM-backed data directory. It imports the checked-in login and world
+schemas over a Unix socket, then verifies the default realm, the
+character-to-realm foreign key, and the initial empty world history.
+It removes each container even if a check fails. The expected last line is
+`PASS: two clean MySQL seeds matched. Fusion and client login were not tested.`
+No persistent installation or rollback is needed.
+
+This is a test of the upstream database starting point, not a Fusion boot
+or an import of any world content. A second, separately reported check is
+required before calling Fusion or the XP client runnable.

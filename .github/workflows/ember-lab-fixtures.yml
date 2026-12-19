@@ -3,7 +3,7 @@ name: Ember lab fixture preflight
 on:
   pull_request:
     branches: [lab/m0-bootstrap, lab/integration]
-    paths: ['scripts/lab/**', 'src/**/DBCRequired.h', '.github/workflows/ember-lab-fixtures.yml']
+    paths: ['scripts/lab/**', 'src/**/DBCRequired.h', 'sql/mysql/**', '.github/workflows/ember-lab-fixtures.yml']
 
 permissions:
   contents: read
@@ -18,3 +18,16 @@ jobs:
           persist-credentials: false
       - name: Test fixture preflight without game assets
         run: python3 -m unittest discover -s scripts/lab -v
+      - name: Run two real disposable MySQL seeds
+        run: python3 scripts/lab/db_smoke.py
+      - name: Reject a seed without the expected world table
+        run: |
+          trap 'git restore sql/mysql/world/schema.sql' EXIT
+          sed -i 's/`schema_history`/`not_schema_history`/g' sql/mysql/world/schema.sql
+          if python3 scripts/lab/db_smoke.py >bad-seed.log 2>&1; then
+            cat bad-seed.log
+            exit 1
+          fi
+          cat bad-seed.log
+          grep -E 'Database smoke FAILED: (query world failed|unexpected world seed)' bad-seed.log
+          test -z "$(docker ps -aq --filter name=ember-db-smoke-)"
