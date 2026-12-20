@@ -87,7 +87,13 @@ void Service::stop() {
 
 	boost::asio::post(ioc, [&] {
 		auto ctx = context.get();
-		ctx->server->shutdown();
+		if(ctx->spark) {
+			ctx->spark->shutdown();
+		}
+
+		if(ctx->server) {
+			ctx->server->shutdown();
+		}
 	});
 }
 

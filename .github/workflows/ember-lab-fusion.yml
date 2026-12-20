@@ -1,0 +1,39 @@
+name: Ember lab Fusion smoke
+
+on:
+  pull_request:
+    branches: [lab/m0-bootstrap, lab/integration]
+    paths:
+      - 'scripts/lab/fusion_smoke.py'
+      - 'scripts/lab/test_fusion_smoke.py'
+      - 'src/fusion/**'
+      - 'src/mdns/**'
+      - '.github/workflows/ember-lab-fusion.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ember-lab-fusion-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  boot:
+    name: ember-lab-fusion-discovery
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Verify isolated profile generation
+        run: python3 -m unittest discover -s scripts/lab -v
+      - name: Build exact candidate and run upstream tests
+        run: |
+          git rev-parse HEAD
+          docker build --progress plain --target builder --build-arg build_type=Debug --tag ember-lab-fusion:local .
+      - name: Boot real Fusion twice without host networking
+        run: |
+          python3 scripts/lab/fusion_smoke.py
+          python3 scripts/lab/fusion_smoke.py
