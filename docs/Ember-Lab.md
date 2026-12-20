@@ -45,3 +45,27 @@ No persistent installation or rollback is needed.
 This is a test of the upstream database starting point, not a Fusion boot
 or an import of any world content. A second, separately reported check is
 required before calling Fusion or the XP client runnable.
+
+## Run the character startup smoke
+
+Build on modern Linux from this candidate using Docker:
+
+```sh
+docker build --target builder --build-arg build_type=Debug -t ember-lab-fusion:local .
+python3 scripts/lab/character_smoke.py
+```
+
+Each of two runs creates a temporary MySQL server, imports Ember's checked-in
+schema and verifies the seed, and launches the real Fusion discovery and
+character services. The containers share a network namespace containing only
+loopback; no ports, host data, or local MySQL installation are used. Ember's
+own definitions generate correctly sized empty DBCs in RAM; no game data is
+needed. The smoke requires both service markers, both listeners, evidence
+that MySQL accepted a connection from the fixture user, and clean shutdown
+and removal. The first build/image fetch may need internet access; the services
+cannot contact the internet. Podman support has not been verified.
+
+This tests lifecycle and database connectivity, not character creation,
+client login, the world service, or gameplay. The generated tables are empty
+test inputs, not usable player content. Rollback: remove the disposable
+checkout and optional local builder image.

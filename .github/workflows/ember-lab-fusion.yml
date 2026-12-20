@@ -6,6 +6,11 @@ on:
     paths:
       - 'scripts/lab/fusion_smoke.py'
       - 'scripts/lab/test_fusion_smoke.py'
+      - 'scripts/lab/character_smoke.py'
+      - 'scripts/lab/test_character_smoke.py'
+      - 'scripts/lab/db_smoke.py'
+      - 'scripts/lab/dbc_preflight.py'
+      - 'src/character/**'
       - 'src/fusion/**'
       - 'src/mdns/**'
       - '.github/workflows/ember-lab-fusion.yml'
@@ -37,3 +42,5 @@ jobs:
         run: |
           python3 scripts/lab/fusion_smoke.py
           python3 scripts/lab/fusion_smoke.py
+      - name: Boot Fusion with character service and disposable MySQL
+        run: python3 scripts/lab/character_smoke.py

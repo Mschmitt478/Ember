@@ -9,10 +9,10 @@ SERVICES = ("login", "realm", "character", "world")
 REPO = Path(__file__).resolve().parents[2]
 
 
-def required_tables(source_root):
+def required_tables(source_root, services=SERVICES):
     """Use the same startup table declarations as the four Ember services."""
     required = set()
-    for service in SERVICES:
+    for service in services:
         header = source_root / "src" / service / "DBCRequired.h"
         source = header.read_text(encoding="utf-8")
         source = re.sub(r"/\*.*?\*/|//[^\n]*", "", source, flags=re.S)
