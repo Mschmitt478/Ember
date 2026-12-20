@@ -19,6 +19,7 @@ from fusion_smoke import INSTALL, DONE, PORT, READY, STOPPED, make_profile, read
 
 INSIDE = "/usr/src/ember/scripts/lab/character_smoke.py"
 DB_USER = "ember_character_smoke"
+DB_HOST = "127.0.0.1"
 CHAR_PORT = 16011
 CHAR_READY = "Character Daemon started successfully"
 CHAR_STOPPED = "Character Daemon shutting down"
@@ -81,7 +82,7 @@ def write_character_profile(install, work, data, password):
 
     (work / "mysql.conf").write_text(
         "[mysql.db.login]\nusername = " + DB_USER + "\npassword = " + password
-        + "\ndatabase = ember_login\nhost = 127.0.0.1\nport = 3306\n", encoding="utf-8",
+        + f"\ndatabase = ember_login\nhost = {DB_HOST}\nport = 3306\n", encoding="utf-8",
     )
     fusion_path = make_profile(install, work)
     fusion = read_template(fusion_path)
@@ -156,7 +157,7 @@ def smoke(engine, builder_id, mysql_id, startup_timeout):
             engine, "run", "--detach", "--name", database, "--network", "none",
             "--tmpfs", "/var/lib/mysql:rw,exec,size=1g",
             "--env", "MYSQL_ROOT_PASSWORD", mysql_id,
-            "--bind-address=127.0.0.1", "--mysqlx=OFF",
+            f"--bind-address={DB_HOST}", "--mysqlx=OFF",
             env={**os.environ, "MYSQL_ROOT_PASSWORD": secrets.token_hex(24)}, timeout=45,
         ), "start disposable character database")
         db.wait_ready(engine, database, startup_timeout)
@@ -168,8 +169,8 @@ def smoke(engine, builder_id, mysql_id, startup_timeout):
             raise db.SmokeError("Character seed failed the existing schema checks")
         # This user exists only in this isolated, disposable database.
         provision = (
-            f"CREATE USER '{DB_USER}'@'localhost' IDENTIFIED BY '{password}'; "
-            f"GRANT SELECT ON ember_login.* TO '{DB_USER}'@'localhost';"
+            f"CREATE USER '{DB_USER}'@'{DB_HOST}' IDENTIFIED BY '{password}'; "
+            f"GRANT SELECT ON ember_login.* TO '{DB_USER}'@'{DB_HOST}';"
         )
         result = db.sql(engine, database, provision)
         if result.returncode:
