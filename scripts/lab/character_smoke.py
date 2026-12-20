@@ -43,20 +43,19 @@ def generate_tables(work):
     target.mkdir()
     search = REPO / "dbcs" / "definitions"
     tables = required_tables(REPO, ("character",))
-    definitions = []
     for table in tables:
         matches = [path for path in (search / "client" / (table + ".xml"),
                                     search / "server" / (table + ".xml")) if path.is_file()]
         if len(matches) != 1:
             raise db.SmokeError(f"Missing or ambiguous DBC definition for {table}")
-        definitions.extend(matches)
-    subprocess.run(
-        [str(INSTALL / "tools" / "dbcparser"), "--dbc-gen", "-d", *map(str, definitions),
-         "-o", str(target) + "/", "--verbosity", "error"],
-        cwd=work, timeout=15, check=True,
-    )
-    for table in tables:
-        file = target / (table + ".dbc")
+        # dbcparser appends ".dbc" to a file stem, not a directory path.
+        stem = target / table
+        subprocess.run(
+            [str(INSTALL / "tools" / "dbcparser"), "--dbc-gen", "-d", str(matches[0]),
+             "-o", str(stem), "--verbosity", "error"],
+            cwd=work, timeout=5, check=True,
+        )
+        file = stem.with_suffix(".dbc")
         file.write_bytes(empty_table(file.read_bytes()))
     print(f"Generated {len(tables)} empty character DBCs from Ember definitions.", flush=True)
     return target
