@@ -161,6 +161,12 @@ void Service::stop() {
 		auto ctx = context.get();
 		if(ctx->spark) {
 			ctx->spark->shutdown();
+			// Release this service's channels and their timers before waiting
+			// for io_context::run() to drain. Keep the handler alive here:
+			// character worker callbacks can still be unwinding.
+			if(ctx->character_service) {
+				ctx->spark->deregister_handler(*ctx->character_service);
+			}
 		}
 		if(ctx->thread_pool) {
 			ctx->thread_pool->shutdown();
