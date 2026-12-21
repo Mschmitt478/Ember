@@ -17,6 +17,7 @@
 #include <shared/utility/Utility.h>
 #include <spark/Server.h>
 #include <boost/program_options.hpp>
+#include <boost/asio/post.hpp>
 #ifdef WITH_MIMALLOC
 #include <mimalloc/mimalloc-new-delete.h>
 #endif
@@ -81,13 +82,16 @@ int Service::run(const boost::program_options::variables_map& args) {
 	map::run(logger, stop_flag);
 
 	// temp bits again
-	ctx->spark->shutdown();
+	boost::asio::post(ioc, [&] {
+		ctx->spark->shutdown();
+	});
+	thread.join();
 	SLOG_INFO(logger, "{} terminated", app_name);
 	return EXIT_SUCCESS;
 }
 
 void Service::stop() {
-	stop_flag = true;
+	stop_flag.store(true, std::memory_order_relaxed);
 }
 
 Service::~Service() {

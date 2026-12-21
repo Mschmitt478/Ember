@@ -38,7 +38,7 @@ void update(std::chrono::milliseconds delta) {
  * A monotonic clock is being used as we don't want any changes in
  * system time (e.g. DST) to impact the game logic.
  */
-void run(log::Logger& log, const bool& stop_flag) {
+void run(log::Logger& log, const std::atomic_bool& stop_flag) {
 	LOG_TRACE(log, log_func);
 
 	const utility::ScopedTimerPeriod timer_guard(TIME_PERIOD);
@@ -58,13 +58,20 @@ void run(log::Logger& log, const bool& stop_flag) {
 
 	auto previous = std::chrono::steady_clock::now() - TARGET_UPDATE_TIME;
 
-	while(!stop_flag) {
+	bool first_tick = true;
+
+	while(!stop_flag.load(std::memory_order_relaxed)) {
 		const auto begin = std::chrono::steady_clock::now();
 		const auto delta = begin - previous;
 		const auto delta_ms = std::chrono::duration_cast<std::chrono::milliseconds>(delta);
 
 		update(delta_ms);
 		watchdog.notify();
+
+		if(first_tick) {
+			SLOG_INFO(log, "World map loop completed its first tick");
+			first_tick = false;
+		}
 
 		const auto end = std::chrono::steady_clock::now();
 		const auto update_time = end - begin;

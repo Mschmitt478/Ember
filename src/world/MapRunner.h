@@ -9,9 +9,10 @@
 #pragma once
 
 #include <logger/LoggerFwd.h>
+#include <atomic>
 
 namespace ember::map {
 
-void run(log::Logger& logger, const bool& stop_flag);
+void run(log::Logger& logger, const std::atomic_bool& stop_flag);
 
 } // map, ember

@@ -13,6 +13,9 @@ on:
       - 'scripts/lab/test_character_smoke.py'
       - 'scripts/lab/db_smoke.py'
       - 'scripts/lab/dbc_preflight.py'
+      - 'src/world/**'
+      - 'scripts/lab/world_smoke.py'
+      - 'scripts/lab/test_world_smoke.py'
       - 'src/character/**'
       - 'src/fusion/**'
       - 'src/mdns/**'
@@ -49,3 +52,5 @@ jobs:
         run: python3 scripts/lab/character_smoke.py
       - name: Retrieve a seeded character through the live character service
         run: python3 scripts/lab/character_smoke.py --enumerate
+      - name: Tick the real world loop and reject an absent map
+        run: python3 scripts/lab/world_smoke.py

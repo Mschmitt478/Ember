@@ -87,3 +87,19 @@ on each boot and the final `PASS: both isolated Fusion boots returned the
 seeded character and shut down.` No host ports, credentials, game files,
 login, character creation, or changes to an existing database. This is not
 the XP character selection screen or world entry.
+
+### Check world startup and map validation (no game client)
+
+```sh
+tag=ember-lab-fusion:$(git rev-parse --short HEAD)
+docker build --target builder --build-arg build_type=Debug -t "$tag" . &&
+  python3 scripts/lab/world_smoke.py --image "$tag"
+```
+
+Two independent world-only Fusion starts must complete a first map tick
+and accept a loopback connection, then stop normally. A third start requests
+a map absent from the generated DBC and must not open the world listener.
+Expect `PASS: two fresh world loops ticked; the missing map was rejected.
+No player entered.` The test creates its own data and uses neither client
+assets nor a host or production database. No world ownership, movement,
+content simulation or client login is exercised.
