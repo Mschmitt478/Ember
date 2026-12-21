@@ -103,3 +103,29 @@ Expect `PASS: two fresh world loops ticked; the missing map was rejected.
 No player entered.` The test creates its own data and uses neither client
 assets nor a host or production database. No world ownership, movement,
 content simulation or client login is exercised.
+
+### Verify in-process world ownership (M1 building block)
+
+Previously the world serviced a map tick with no player state. The world loop
+now has a single-thread-owned runtime table for its validated map IDs. The
+probe inserts made-up characters directly into that same state type, without
+changing RPC or client behavior. Run without a server or any Warcraft assets:
+
+```sh
+c++ -std=c++20 -Wall -Wextra -Werror -pedantic -Isrc \
+  scripts/lab/world_ownership_probe.cpp -o /tmp/ember-world-ownership
+/tmp/ember-world-ownership
+```
+
+Expect an unknown map and invalid character to leave zero state; an eligible
+character to attach once and reject a duplicate even across maps; active
+players to receive updates; and a detached player to disappear while another
+keeps updating. Reattach starts fresh and does not prove persistence.
+A container build runs the same executable through CTest as
+`WorldPlayerOwnership`, with the existing Fusion world smoke unchanged.
+
+This proves the world state lifecycle in-process. It is not a live external
+handoff, world entry, terrain, movement or persistence. Next: design the
+internal transition to deliver an eligible character to its map loop without
+sharing mutable world state across executors. Rollback: use revision
+`b26f34e645953a64c16d8fdce52e2177a5422175`; no database or configuration migration.

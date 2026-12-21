@@ -57,6 +57,11 @@ target_include_directories(${EXECUTABLE_NAME} PUBLIC ../src ../src/tools)
 target_link_libraries(${EXECUTABLE_NAME} PRIVATE gtest gtest_main libprotogen liblogin libmdns protocol ports shared allocators spark srp6 libmdns stun mpq ${BOTAN_TARGET} Boost::container Boost::program_options)
 gtest_discover_tests(${EXECUTABLE_NAME})
 
+add_executable(world_ownership_probe ${CMAKE_SOURCE_DIR}/scripts/lab/world_ownership_probe.cpp)
+target_include_directories(world_ownership_probe PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME WorldPlayerOwnership COMMAND world_ownership_probe)
+install(TARGETS world_ownership_probe RUNTIME DESTINATION ${CMAKE_INSTALL_PREFIX}/tools)
+
 add_custom_command(TARGET ${EXECUTABLE_NAME} PRE_BUILD
                    COMMAND ${CMAKE_COMMAND} -E copy_directory
                    ${CMAKE_SOURCE_DIR}/tests/test_data ${CMAKE_CURRENT_BINARY_DIR}/test_data)

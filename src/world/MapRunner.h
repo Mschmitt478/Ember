@@ -13,6 +13,8 @@
 
 namespace ember::map {
 
-void run(log::Logger& logger, const std::atomic_bool& stop_flag);
+class PlayerState;
+
+void run(log::Logger& logger, const std::atomic_bool& stop_flag, PlayerState& players);
 
 } // map, ember
