@@ -69,3 +69,21 @@ This tests lifecycle and database connectivity, not character creation,
 client login, the world service, or gameplay. The generated tables are empty
 test inputs, not usable player content. Rollback: remove the disposable
 checkout and optional local builder image.
+
+### Verify a character list (internal RPC, no game client)
+
+Use the same builder image from this exact checkout. In addition to the
+existing lifecycle checks, this mode inserts one made-up character into each
+fresh MySQL fixture and asks the running character service for its roster
+through Ember's generated internal client. It checks the row count, ID,
+name, level, race, and class, then checks normal shutdown.
+
+```sh
+python3 scripts/lab/character_smoke.py --enumerate
+```
+
+Expected: `Character list returned Fixtureton (level 7) from MySQL.`
+on each boot and the final `PASS: both isolated Fusion boots returned the
+seeded character and shut down.` No host ports, credentials, game files,
+login, character creation, or changes to an existing database. This is not
+the XP character selection screen or world entry.

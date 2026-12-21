@@ -92,7 +92,7 @@ def write_character_profile(install, work, data, password):
     return fusion_path
 
 
-def inside():
+def inside(enumerate_fixture):
     if {name for _, name in socket.if_nameindex()} != {"lo"}:
         raise db.SmokeError("Refusing to start: disposable database namespace must be loopback-only")
     password = sys.stdin.readline(64).strip()
@@ -124,6 +124,11 @@ def inside():
                     with socket.create_connection(("127.0.0.1", port), timeout=2):
                         pass
                 print("Ready: discovery and character listeners accepted loopback.", flush=True)
+                if enumerate_fixture:
+                    subprocess.run(
+                        [str(INSTALL / "tools" / "ember-lab-character-list")],
+                        cwd=work, timeout=10, check=True,
+                    )
                 process.send_signal(signal.SIGTERM)
                 if process.wait(timeout=12):
                     raise db.SmokeError("Fusion did not exit with status 0 after SIGTERM")
@@ -147,7 +152,7 @@ def check_cleanup(engine, name):
         db.checked(result, "remove " + name)
 
 
-def smoke(engine, builder_id, mysql_id, startup_timeout):
+def smoke(engine, builder_id, mysql_id, startup_timeout, enumerate_fixture):
     key = uuid.uuid4().hex
     database = "ember-character-db-" + key
     service = "ember-character-fusion-" + key
@@ -167,6 +172,9 @@ def smoke(engine, builder_id, mysql_id, startup_timeout):
         seed = db.checked(db.sql(engine, database, db.LOGIN_QUERY, "ember_login"), "verify character seed")
         if seed.lower().splitlines() != db.LOGIN_EXPECTED:
             raise db.SmokeError("Character seed failed the existing schema checks")
+        if enumerate_fixture:
+            fixture = Path(__file__).with_name("character_list_fixture.sql").read_text(encoding="utf-8")
+            db.checked(db.sql(engine, database, fixture, "ember_login"), "insert synthetic roster")
         # This user exists only in this isolated, disposable database.
         provision = (
             f"CREATE USER '{DB_USER}'@'{DB_HOST}' IDENTIFIED BY '{password}'; "
@@ -175,10 +183,11 @@ def smoke(engine, builder_id, mysql_id, startup_timeout):
         result = db.sql(engine, database, provision)
         if result.returncode:
             raise db.SmokeError("Could not provision the disposable read-only fixture user")
+        extra = ["--enumerate"] if enumerate_fixture else []
         result = db.run(
             engine, "run", "--rm", "-i", "--name", service, "--network", "container:" + database,
             "--cap-drop", "ALL", "--read-only", "--tmpfs", "/tmp:rw,size=32m",
-            "--entrypoint", "/usr/bin/python3", builder_id, INSIDE, "--inside",
+            "--entrypoint", "/usr/bin/python3", builder_id, INSIDE, "--inside", *extra,
             input_text=password + "\n", timeout=70,
         )
         print(result.stdout, end="", flush=True)
@@ -203,13 +212,15 @@ def main():
     parser.add_argument("--engine", choices=("docker", "podman"), default="docker")
     parser.add_argument("--image", default="ember-lab-fusion:local")
     parser.add_argument("--startup-timeout", type=int, default=120, metavar="SECONDS")
+    parser.add_argument("--enumerate", action="store_true",
+                        help="also verify the ordinary internal character-list RPC with synthetic data")
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not 1 <= args.startup_timeout <= 600:
         parser.error("--startup-timeout must be 1–600 seconds")
     try:
         if args.inside:
-            inside()
+            inside(args.enumerate)
             return 0
         image = db.checked(db.run(args.engine, "image", "inspect", "--format", "{{.Id}}", args.image),
                            "locate the locally built Fusion image")
@@ -220,12 +231,13 @@ def main():
         mysql_id = db.checked(mysql, "inspect MySQL image")
         print(f"Fusion builder: {image}; MySQL: {mysql_id}", flush=True)
         for attempt in (1, 2):
-            smoke(args.engine, image, mysql_id, args.startup_timeout)
+            smoke(args.engine, image, mysql_id, args.startup_timeout, args.enumerate)
             print(f"Boot {attempt}/2 verified; both containers removed.", flush=True)
     except (db.SmokeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         print(f"Character smoke FAILED: {exc}", file=sys.stderr)
         return 1
-    print(PASS)
+    print("PASS: both isolated Fusion boots returned the seeded character and shut down. "
+          "No client login or world entry was tested." if args.enumerate else PASS)
     return 0
 
 

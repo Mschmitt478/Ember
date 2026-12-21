@@ -17,3 +17,13 @@ if(BUILD_OPT_TOOLS)
 	add_subdirectory(mpqextract)
 	add_subdirectory(blaze)
 endif()
+
+# Internal functional probe built with the Linux lab image, not a game client.
+if(UNIX AND BUILD_OPT_TOOLS)
+    add_executable(ember-lab-character-list
+        ${CMAKE_SOURCE_DIR}/scripts/lab/character_list_probe.cpp
+    )
+    add_dependencies(ember-lab-character-list FB_SCHEMA_COMPILE SPARK_RPC_GENERATE)
+    target_link_libraries(ember-lab-character-list PRIVATE spark logger asio_impl Threads::Threads)
+    install(TARGETS ember-lab-character-list RUNTIME DESTINATION ${CMAKE_INSTALL_PREFIX}/tools)
+endif()
