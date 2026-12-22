@@ -76,17 +76,17 @@ Use the same builder image from this exact checkout. In addition to the
 existing lifecycle checks, this mode inserts one made-up character into each
 fresh MySQL fixture and asks the running character service for its roster
 through Ember's generated internal client. It checks the row count, ID,
-name, level, race, and class, then checks normal shutdown.
+name, level, race, class, and saved spawn coordinates, then checks normal shutdown.
 
 ```sh
 python3 scripts/lab/character_smoke.py --enumerate
 ```
 
 Expected: `Character list returned Fixtureton (level 7) from MySQL.`
-on each boot and the final `PASS: both isolated Fusion boots returned the
-seeded character and shut down.` No host ports, credentials, game files,
-login, character creation, or changes to an existing database. This is not
-the XP character selection screen or world entry.
+on each boot plus a real map-runner spawn result and normal teardown.
+No host ports, credentials, game files,
+login, character creation, or changes to an existing database. The fixture runs the same map runner in a separate probe process, not the deployed
+world-service listener or XP character selection screen.
 
 ### Check world startup and map validation (no game client)
 
@@ -153,3 +153,26 @@ The probe uses the same tick function as the production runner, and verifies
 backpressure, ownership, leave/re-entry and shutdown without a server process,
 game files or database. Full builds include the `WorldPlayerHandoff` CTest.
 Roll back to `de5afb73eb1a55be23699196b7e1ada0a794b6cd`; no migration.
+
+
+### Replay a database-backed spawn through the map runner
+
+The map owner now retains x/y/z and orientation supplied by an internal
+arrival, rejecting non-finite values without creating state. The existing
+isolated roster smoke seeds nonzero coordinates in MySQL and retrieves them
+via the existing Character service. Its lab-only caller copies the returned
+row, submits the arrival to the production map-loop code in a separate
+process, then stops the loop and verifies the owned state and at least one
+tick. Duplicate, non-finite and unserved-map arrivals cannot add owners.
+
+```sh
+tag=ember-lab-fusion:$(git rev-parse --short HEAD)
+docker build --target builder --build-arg build_type=Debug -t "$tag" . &&
+  python3 scripts/lab/character_smoke.py --image "$tag" --enumerate
+```
+
+Expected twice: `Map runner owns character 9201 on map 4242 at (12.5, -34.25, 56.75), orientation 1.25.`
+The fixture does not use terrain or game files; the map list is synthetic.
+The existing services and RPC handlers are unchanged. No login, client
+world entry, actual cross-process world-service admission, movement, or
+position persistence is established. Rollback: `d11c91ef919300f7bf75a2e831b1ad422c2fca69`; no migration.

@@ -5,6 +5,13 @@
  */
 
 #include <CharacterClientStub.h>
+#include <world/MapPlayerHandoff.h>
+#include <world/MapRunner.h>
+#include <array>
+#include <atomic>
+#include <limits>
+#include <optional>
+#include <thread>
 #include <logger/Logger.h>
 #include <boost/asio/io_context.hpp>
 #include <chrono>
@@ -16,10 +23,21 @@ namespace {
 namespace rpc = ember::rpc::Character;
 namespace spark = ember::spark;
 
+using ember::map::SpawnPosition;
+constexpr std::int32_t fixture_map = 4242;
+constexpr SpawnPosition fixture_position{12.5f, -34.25f, 56.75f, 1.25f};
+
+struct Arrival {
+	std::uint64_t id;
+	std::int32_t map_id;
+	SpawnPosition position;
+};
+
 class Probe final : public ember::services::CharacterClient {
 	boost::asio::io_context& io_;
 	bool done_ = false;
 	bool passed_ = false;
+	std::optional<Arrival> arrival_;
 
 	void finish(bool passed, const char* detail) {
 		if(done_) {
@@ -56,6 +74,14 @@ public:
 				finish(false, "Returned character did not match the seeded values.");
 				return;
 			}
+			const SpawnPosition position{row->x(), row->y(), row->z(), row->orientation()};
+			if(row->map() != fixture_map || position != fixture_position) {
+				finish(false, "Returned spawn location did not match the seeded values.");
+				return;
+			}
+			// Copy before the response buffer is released. No map work runs
+			// in this network callback.
+			arrival_ = Arrival{row->id(), static_cast<std::int32_t>(row->map()), position};
 			finish(true, "Character list returned Fixtureton (level 7) from MySQL.");
 		});
 	}
@@ -70,7 +96,50 @@ public:
 
 	bool passed() const { return passed_; }
 	bool done() const { return done_; }
+	std::optional<Arrival> arrival() const { return arrival_; }
 };
+
+// Lab-only caller: an already retrieved synthetic roster row. No external
+// world listener, no real-player admission and no changes to RPC handlers.
+bool replay_arrival(ember::log::Logger& logger, const Arrival& arrival) {
+	using namespace std::chrono_literals;
+	using ember::map::PlayerState;
+	using ember::map::PlayerHandoff;
+	using Result = PlayerHandoff::Result;
+	constexpr std::array maps{fixture_map};
+	PlayerState players(maps);
+	PlayerHandoff handoff;
+	std::atomic_bool stop(false);
+	std::jthread runner([&](std::stop_token token) {
+		std::stop_callback on_stop(token, [&] { stop.store(true, std::memory_order_relaxed); });
+		ember::map::run(logger, stop, players, handoff);
+	});
+	const auto expect = [](std::future<Result> reply, Result result) {
+		return reply.wait_for(2s) == std::future_status::ready && reply.get() == result;
+	};
+
+	const auto bad_position = SpawnPosition{std::numeric_limits<float>::quiet_NaN(), 0, 0, 0};
+	const bool accepted =
+		expect(handoff.enter(arrival.map_id, arrival.id, arrival.position), Result::attached) &&
+		expect(handoff.enter(arrival.map_id, arrival.id, {}), Result::already_owned) &&
+		expect(handoff.enter(arrival.map_id, arrival.id + 1, bad_position), Result::invalid_position) &&
+		expect(handoff.enter(arrival.map_id + 1, arrival.id + 2, arrival.position), Result::unknown_map);
+
+	runner.request_stop();
+	runner.join();
+	// Only after the owning thread stops may the fixture inspect its state.
+	const auto player = players.find(arrival.id);
+	if(!accepted || !player || player->map_id != arrival.map_id ||
+	   player->position != arrival.position || player->updates == 0 || players.size() != 1) {
+		std::cerr << "Spawn handoff or map-state verification failed.\n";
+		return false;
+	}
+	std::cout << "Map runner owns character " << arrival.id << " on map " << player->map_id
+	          << " at (" << player->position.x << ", " << player->position.y << ", "
+	          << player->position.z << "), orientation " << player->position.orientation << ".\n"
+	          << "PASS: DB-backed spawn reached the real map runner; duplicate and invalid arrivals refused.\n";
+	return true;
+}
 }
 
 int main() try {
@@ -84,7 +153,8 @@ int main() try {
 	if(!probe->done()) {
 		std::cerr << "Timed out waiting for the character-list RPC.\n";
 	}
-	return probe->passed() ? 0 : 1;
+	const auto arrival = probe->arrival();
+	return probe->passed() && arrival && replay_arrival(logger, *arrival) ? 0 : 1;
 } catch(const std::exception& e) {
 	std::cerr << "Character-list probe failed: " << e.what() << '\n';
 	return 1;

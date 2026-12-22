@@ -26,17 +26,18 @@ class PlayerHandoff {
 public:
 	enum class Result {
 		attached, unknown_map, invalid_character, already_owned,
-		detached, not_owned, queue_full, stopped
+		detached, not_owned, queue_full, stopped, invalid_position
 	};
 
 	explicit PlayerHandoff(std::size_t capacity = 32) : capacity_(capacity) {}
 
-	[[nodiscard]] std::future<Result> enter(std::int32_t map_id, std::uint64_t character_id) {
-		return enqueue({character_id, map_id, {}});
+	[[nodiscard]] std::future<Result> enter(std::int32_t map_id, std::uint64_t character_id,
+	                                       SpawnPosition position = {}) {
+		return enqueue({character_id, map_id, position, {}});
 	}
 
 	[[nodiscard]] std::future<Result> leave(std::uint64_t character_id) {
-		return enqueue({character_id, std::nullopt, {}});
+		return enqueue({character_id, std::nullopt, {}, {}});
 	}
 
 	// Single consumer. A fixed batch limits work per tick even if producers
@@ -49,7 +50,7 @@ public:
 		}
 		for(auto& request : batch) {
 			const auto result = request.map_id
-				? attach(players, *request.map_id, request.character_id)
+				? attach(players, *request.map_id, request.character_id, request.position)
 				: (players.detach(request.character_id) ? Result::detached : Result::not_owned);
 			request.reply.set_value(result);
 		}
@@ -73,6 +74,7 @@ private:
 	struct Request {
 		std::uint64_t character_id;
 		std::optional<std::int32_t> map_id;
+		SpawnPosition position;
 		std::promise<Result> reply;
 	};
 
@@ -89,13 +91,15 @@ private:
 		return result;
 	}
 
-	static Result attach(PlayerState& players, std::int32_t map_id, std::uint64_t character_id) {
+	static Result attach(PlayerState& players, std::int32_t map_id, std::uint64_t character_id,
+	                     SpawnPosition position) {
 		using Attach = PlayerState::AttachResult;
-		switch(players.attach(map_id, character_id)) {
+		switch(players.attach(map_id, character_id, position)) {
 			case Attach::attached: return Result::attached;
 			case Attach::unknown_map: return Result::unknown_map;
 			case Attach::invalid_character: return Result::invalid_character;
 			case Attach::already_owned: return Result::already_owned;
+			case Attach::invalid_position: return Result::invalid_position;
 		}
 		std::terminate();
 	}

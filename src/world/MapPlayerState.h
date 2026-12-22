@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -17,28 +18,39 @@
 
 namespace ember::map {
 
+struct SpawnPosition {
+	float x = 0, y = 0, z = 0, orientation = 0;
+	bool operator==(const SpawnPosition&) const = default;
+};
+
 // Owned by one world loop. Callers on other executors must hand work off
 // to that loop rather than accessing its state directly.
 class PlayerState {
 public:
-	enum class AttachResult { attached, unknown_map, invalid_character, already_owned };
+	enum class AttachResult { attached, unknown_map, invalid_character, already_owned, invalid_position };
 
 	struct Player {
 		std::int32_t map_id;
 		std::uint64_t updates = 0;
+		SpawnPosition position;
 	};
 
 	explicit PlayerState(std::span<const std::int32_t> maps)
 		: maps_(maps.begin(), maps.end()) {}
 
-	[[nodiscard]] AttachResult attach(std::int32_t map_id, std::uint64_t character_id) {
+	[[nodiscard]] AttachResult attach(std::int32_t map_id, std::uint64_t character_id,
+	                                  SpawnPosition position = {}) {
 		if(!maps_.contains(map_id)) {
 			return AttachResult::unknown_map;
 		}
 		if(character_id == 0) {
 			return AttachResult::invalid_character;
 		}
-		const auto inserted = players_.try_emplace(character_id, Player{map_id}).second;
+		if(!std::isfinite(position.x) || !std::isfinite(position.y) ||
+		   !std::isfinite(position.z) || !std::isfinite(position.orientation)) {
+			return AttachResult::invalid_position;
+		}
+		const auto inserted = players_.try_emplace(character_id, Player{map_id, 0, position}).second;
 		return inserted ? AttachResult::attached : AttachResult::already_owned;
 	}
 

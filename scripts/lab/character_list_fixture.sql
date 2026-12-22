@@ -9,4 +9,4 @@ INSERT INTO characters
    flags, first_login, pet_display, pet_level, pet_family)
 VALUES
   (9201, 9101, 1, 'Fixtureton', 'fixtureton', 1, 1, 0, 0,
-   0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, '0', '0', '0', '0');
+   0, 0, 0, 0, 7, 0, 4242, 12.5, -34.25, 56.75, 1.25, 0, '0', '0', '0', '0');
