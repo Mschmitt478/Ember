@@ -7,7 +7,7 @@
  */
 
 #include "MapRunner.h"
-#include "MapPlayerState.h"
+#include "MapPlayerHandoff.h"
 #include "Watchdog.h"
 #include <logger/Logger.h>
 #include <shared/utility/Timing.h>
@@ -32,7 +32,7 @@ const auto WATCHDOG_PERIOD = 120s;
  * A monotonic clock is being used as we don't want any changes in
  * system time (e.g. DST) to impact the game logic.
  */
-void run(log::Logger& log, const std::atomic_bool& stop_flag, PlayerState& players) {
+void run(log::Logger& log, const std::atomic_bool& stop_flag, PlayerState& players, PlayerHandoff& handoff) {
 	LOG_TRACE(log, log_func);
 
 	const utility::ScopedTimerPeriod timer_guard(TIME_PERIOD);
@@ -53,7 +53,7 @@ void run(log::Logger& log, const std::atomic_bool& stop_flag, PlayerState& playe
 
 	while(!stop_flag.load(std::memory_order_relaxed)) {
 		const auto begin = std::chrono::steady_clock::now();
-		players.tick();
+		tick_players(players, handoff);
 		watchdog.notify();
 
 		if(first_tick) {
@@ -76,6 +76,7 @@ void run(log::Logger& log, const std::atomic_bool& stop_flag, PlayerState& playe
 			std::this_thread::sleep_for(TARGET_UPDATE_TIME - update_time);
 		}
 	}
+	handoff.close();
 }
 
 } // map, ember

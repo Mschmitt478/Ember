@@ -61,6 +61,12 @@ add_executable(world_ownership_probe ${CMAKE_SOURCE_DIR}/scripts/lab/world_owner
 target_include_directories(world_ownership_probe PRIVATE ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME WorldPlayerOwnership COMMAND world_ownership_probe)
 install(TARGETS world_ownership_probe RUNTIME DESTINATION ${CMAKE_INSTALL_PREFIX}/tools)
+add_executable(world_handoff_probe ${CMAKE_SOURCE_DIR}/scripts/lab/world_handoff_probe.cpp)
+target_include_directories(world_handoff_probe PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(world_handoff_probe PRIVATE Threads::Threads)
+add_test(NAME WorldPlayerHandoff COMMAND world_handoff_probe)
+set_tests_properties(WorldPlayerHandoff PROPERTIES TIMEOUT 15)
+install(TARGETS world_handoff_probe RUNTIME DESTINATION ${CMAKE_INSTALL_PREFIX}/tools)
 
 add_custom_command(TARGET ${EXECUTABLE_NAME} PRE_BUILD
                    COMMAND ${CMAKE_COMMAND} -E copy_directory

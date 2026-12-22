@@ -9,7 +9,7 @@
 #include "Service.h"
 #include "ServiceContextImpl.h"
 #include "MapRunner.h"
-#include "MapPlayerState.h"
+#include "MapPlayerHandoff.h"
 #include "DBCRequired.h"
 #include "utilities/Utility.h"
 #include "WorldRPCServer.h"
@@ -81,7 +81,8 @@ int Service::run(const boost::program_options::variables_map& args) {
 	start_time = time;
 
 	map::PlayerState players(maps);
-	map::run(logger, stop_flag, players);
+	map::PlayerHandoff handoff;
+	map::run(logger, stop_flag, players, handoff);
 
 	// temp bits again
 	boost::asio::post(ioc, [&] {

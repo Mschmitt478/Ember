@@ -14,7 +14,8 @@
 namespace ember::map {
 
 class PlayerState;
+class PlayerHandoff;
 
-void run(log::Logger& logger, const std::atomic_bool& stop_flag, PlayerState& players);
+void run(log::Logger& logger, const std::atomic_bool& stop_flag, PlayerState& players, PlayerHandoff& handoff);
 
 } // map, ember

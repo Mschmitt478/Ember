@@ -129,3 +129,27 @@ handoff, world entry, terrain, movement or persistence. Next: design the
 internal transition to deliver an eligible character to its map loop without
 sharing mutable world state across executors. Rollback: use revision
 `b26f34e645953a64c16d8fdce52e2177a5422175`; no database or configuration migration.
+
+### Replay a map-thread handoff (M1 building block)
+
+The compatibility loop can now apply an internal enter/leave request on the
+next map tick rather than letting the producer mutate the world table. The
+queue limits pending requests (32 by default), preserves admission order,
+and resolves pending work as stopped when the map loop exits. The producer
+must not block a networking executor while waiting for an answer. The World
+RPC schema and handlers are unchanged; nothing exposed to the client can
+submit these requests yet.
+
+Run the two-thread fixture from this checkout on Linux with a C++20 compiler:
+
+```sh
+c++ -std=c++20 -pthread -Wall -Wextra -Werror -pedantic -Isrc \
+  scripts/lab/world_handoff_probe.cpp -o /tmp/ember-world-handoff &&
+  /tmp/ember-world-handoff
+```
+
+Expect `PASS: cross-thread handoff through the map tick. No client or RPC.`
+The probe uses the same tick function as the production runner, and verifies
+backpressure, ownership, leave/re-entry and shutdown without a server process,
+game files or database. Full builds include the `WorldPlayerHandoff` CTest.
+Roll back to `de5afb73eb1a55be23699196b7e1ada0a794b6cd`; no migration.
