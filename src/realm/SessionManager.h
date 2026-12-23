@@ -47,6 +47,7 @@ private:
 	std::bitset<session_id_wrap> slots_;
 
 	mutable std::mutex sessions_lock_;
+	bool stopping_ = false; // guarded by sessions_lock_
 
 	void collect();
 	void start_timer();

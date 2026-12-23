@@ -99,6 +99,8 @@ int Service::run(const opts::variables_map& args) try {
 	service_pool.run();
 	stop_wait.join();
 
+	// Destroy service-owned I/O objects while their stopped pool still exists.
+	context.reset();
 	SLOG_INFO(logger, "{} stopped", app_name);
 	return EXIT_SUCCESS;
 } catch(const std::exception& e) {
@@ -463,14 +465,22 @@ void Service::stop() {
 	// this all needs to be reworked, waiting to switch to coroutines
 	boost::asio::post(ctx->service_pool->get(0), [&] {
 		auto ctx = context.get();
+		ctx->server->shutdown();
 		ctx->sessions->stop();
 		ctx->cmd_exec->signal_stop();
 		ctx->timer->stop();
-		ctx->server->shutdown();
 		ctx->rpc_discovery->stop();
 		ctx->port_daemon.reset();
 		ctx->queue->shutdown();
 		ctx->rpc->shutdown();
+		// Each live channel owns a recurring tracking timer. Closing its
+		// socket alone does not release that timer; remove the realm's
+		// handlers on the owning I/O thread before draining the pool.
+		ctx->rpc->deregister_handler(*ctx->rpc_discovery);
+		ctx->rpc->deregister_handler(*ctx->rpc_world);
+		ctx->rpc->deregister_handler(*ctx->rpc_character);
+		ctx->rpc->deregister_handler(*ctx->rpc_account);
+		ctx->rpc->deregister_handler(*ctx->rpc_realm);
 		stop_flag.release();
 	});
 }
