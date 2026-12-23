@@ -239,6 +239,9 @@ void Server::shutdown() {
 
 	acceptor_.close();
 	stopped_ = true;
+	// Closing the acceptor alone leaves established peer reads pending.
+	// The peers remain owned until the service executor has drained.
+	peers_.shutdown();
 	LOG_DEBUG(logger_, "[spark] Service stopped");
 }
 

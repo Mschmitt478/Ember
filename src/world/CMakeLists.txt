@@ -10,6 +10,9 @@ set(LIBRARY_NAME    libworld)
 set(LIBRARY_HDR
     Service.h
     MapRunner.h
+    MapPlayerState.h
+    MapPlayerHandoff.h
+    LocalWorldBridge.h
     Watchdog.h
     WorldRPCServer.h
     DBCRequired.h

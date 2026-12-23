@@ -12,6 +12,7 @@
 #include <protocol/Packet.h>
 #include <protocol/StreamResult.h>
 #include <protocol/types/Result.h>
+#include <protocol/server/PlayerSpawn.h>
 #include <array>
 #include <stdexcept>
 #include <cstdint>
@@ -71,10 +72,22 @@ struct UpdateObject final {
 	}
 };
 
+// Explicit outbound self-create packet. The older opaque UpdateObject
+// remains for its existing unrelated prototype callers.
+struct PlayerCreateObject final {
+    PlayerSpawn player = prototype_player;
+
+    StreamResult write_to_stream(le_stream auto& stream) const {
+        return write_player_create(stream, player) && stream
+            ? StreamResult::success : StreamResult::failed;
+    }
+};
+
 } // server, protocol, ember
 
 namespace ember::protocol {
 
 using smsg_update_object = ServerPacket<ServerOpcode::smsg_update_object, server::UpdateObject>;
+using smsg_create_player_object = ServerPacket<ServerOpcode::smsg_update_object, server::PlayerCreateObject>;
 
 } // protocol, ember

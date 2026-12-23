@@ -9,6 +9,8 @@
 #include "Service.h"
 #include "ServiceContextImpl.h"
 #include "MapRunner.h"
+#include "MapPlayerHandoff.h"
+#include "LocalWorldBridge.h"
 #include "DBCRequired.h"
 #include "utilities/Utility.h"
 #include "WorldRPCServer.h"
@@ -17,6 +19,7 @@
 #include <shared/utility/Utility.h>
 #include <spark/Server.h>
 #include <boost/program_options.hpp>
+#include <boost/asio/post.hpp>
 #ifdef WITH_MIMALLOC
 #include <mimalloc/mimalloc-new-delete.h>
 #endif
@@ -64,6 +67,17 @@ int Service::run(const boost::program_options::variables_map& args) {
 	SLOG_INFO(logger, "Serving as world server for maps:");
 	print_maps(maps, ctx->dbcs->map, logger);
 
+	map::PlayerState players(maps);
+	auto handoff = std::make_shared<map::PlayerHandoff>();
+	auto binding = local_world_ ? local_world_->publish(handoff) : nullptr;
+	if(local_world_ && !binding) {
+		SLOG_ERROR(logger, "Another world already owns the local bridge");
+		return EXIT_FAILURE;
+	}
+	if(binding) {
+		SLOG_INFO(logger, "Local world bridge published");
+	}
+
 	// temporary bits
 	const auto interface = args["spark.address"].as<std::string>();
 	const auto port = args["spark.port"].as<std::uint16_t>();
@@ -78,16 +92,25 @@ int Service::run(const boost::program_options::variables_map& args) {
 	SLOG_INFO(logger, "{} started successfully in {}", app_name, utility::time_elapsed_format(time));
 	start_time = time;
 
-	map::run(logger, stop_flag);
+	map::run(logger, stop_flag, players, *handoff, [this] { mark_startup_ready(); });
+	binding.reset();
 
 	// temp bits again
-	ctx->spark->shutdown();
+	boost::asio::post(ioc, [&] {
+		ctx->spark->shutdown();
+		ctx->spark->deregister_handler(*ctx->world_rpc_service);
+	});
+	thread.join();
 	SLOG_INFO(logger, "{} terminated", app_name);
 	return EXIT_SUCCESS;
 }
 
+void Service::set_local_world_bridge(std::shared_ptr<map::LocalWorldBridge> bridge) {
+	local_world_ = std::move(bridge);
+}
+
 void Service::stop() {
-	stop_flag = true;
+	stop_flag.store(true, std::memory_order_relaxed);
 }
 
 Service::~Service() {

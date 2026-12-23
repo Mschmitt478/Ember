@@ -158,6 +158,15 @@ void Connection::start(ReceiveHandler handler) {
 	asio::co_spawn(strand_, begin_receive(handler), asio::detached);
 }
 
+void Connection::shutdown(const std::shared_ptr<Connection>& connection) {
+	// Keep the connection alive until its serialized socket close runs.
+	asio::post(connection->strand_, [connection] {
+		if(connection->socket_.is_open()) {
+			connection->close();
+		}
+	});
+}
+
 void Connection::close() {
 	LOG_TRACE(logger_, log_func);
 

@@ -24,11 +24,13 @@ class ClientContextBuilder final {
 	const RealmService& realm_rpc_;
 	const RateLimitOptions rate_limit_opts_;
 	log::Logger& logger_;
+	std::shared_ptr<map::LocalWorldBridge> local_world_;
 
 public:
 	ClientContextBuilder(const ConfigStore& cfg_store, EventDispatcher& dispatcher, RealmQueue& queue,
 	                     AccountClient& account_rpc, CharacterClient& character_rpc,
-	                     const RealmService& realm_rpc, RateLimitOptions rate_limit_opts, log::Logger& logger)
+	                     const RealmService& realm_rpc, RateLimitOptions rate_limit_opts, log::Logger& logger,
+	                     std::shared_ptr<map::LocalWorldBridge> local_world = {})
 		: cfg_store_(cfg_store)
 		, dispatcher_(dispatcher)
 		, queue_(queue)
@@ -36,11 +38,12 @@ public:
 		, character_rpc_(character_rpc)
 		, realm_rpc_(realm_rpc)
 		, rate_limit_opts_(std::move(rate_limit_opts))
-		, logger_(logger) {}
+		, logger_(logger)
+		, local_world_(std::move(local_world)) {}
 
 	ClientContext create(Executor& executor) const {
 		return ClientContext(
-			executor, cfg_store_, dispatcher_, queue_, account_rpc_, character_rpc_, realm_rpc_, rate_limit_opts_, logger_
+			executor, cfg_store_, dispatcher_, queue_, account_rpc_, character_rpc_, realm_rpc_, rate_limit_opts_, logger_, local_world_
 		);
 	}
 };

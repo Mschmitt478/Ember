@@ -130,6 +130,9 @@ void CharacterService::send_characters(const bool result,
 	for(const auto& character : characters) {
 		CharacterT fbchar {
 			.id = character.id,
+			// Preserve the roster row's existing DB identity fields.
+			.account_id = character.account_id,
+			.realm_id = character.realm_id,
 			.name = character.name,
 			.race = character.race,
 			.class_ = character.class_,

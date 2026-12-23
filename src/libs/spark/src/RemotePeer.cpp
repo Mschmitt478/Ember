@@ -331,6 +331,10 @@ void RemotePeer::start() {
 	});
 }
 
+void RemotePeer::shutdown() {
+	Connection::shutdown(conn_);
+}
+
 // very temporary, not thread-safe etc
 void RemotePeer::remove_handler(Handler& handler) {
 	for(std::size_t i = 0u; i < channels_.size(); ++i) {

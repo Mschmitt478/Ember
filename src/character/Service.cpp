@@ -48,6 +48,7 @@ Service::Service(log::Logger& logger, commands::Command& registry)
 int Service::run(const opts::variables_map& args) try {
 	initialise(args);
 	ioc.run();
+	SLOG_INFO(logger, "{} shutting down...", app_name);
 	return EXIT_SUCCESS;
 } catch(const std::exception& e) {
 	SLOG_FATAL(logger, e.what());
@@ -146,6 +147,7 @@ void Service::initialise(const opts::variables_map& args) {
 			utility::time_elapsed_format(time));
 
 		start_time = std::chrono::steady_clock::now();
+		mark_startup_ready();
 	});
 }
 
@@ -158,8 +160,21 @@ void Service::stop() {
 
 	boost::asio::post(ioc, [&] {
 		auto ctx = context.get();
-		ctx->thread_pool->shutdown();
-		ctx->conn_pool->get().close();
+		if(ctx->spark) {
+			ctx->spark->shutdown();
+			// Release this service's channels and their timers before waiting
+			// for io_context::run() to drain. Keep the handler alive here:
+			// character worker callbacks can still be unwinding.
+			if(ctx->character_service) {
+				ctx->spark->deregister_handler(*ctx->character_service);
+			}
+		}
+		if(ctx->thread_pool) {
+			ctx->thread_pool->shutdown();
+		}
+		if(ctx->conn_pool) {
+			ctx->conn_pool->get().close();
+		}
 	});
 }
 

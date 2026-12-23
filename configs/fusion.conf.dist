@@ -1,5 +1,9 @@
 # Fusion configuration
 
+# Optional local solo lab dependency (same process only, no network admission).
+[lab]
+local_world = false
+
 # Specify which services should be run within the Fusion instance
 [mdns]
 active = true

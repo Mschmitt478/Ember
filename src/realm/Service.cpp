@@ -99,9 +99,13 @@ int Service::run(const opts::variables_map& args) try {
 	service_pool.run();
 	stop_wait.join();
 
+	// Destroy service-owned I/O objects while their stopped pool still exists.
+	stopped.store(true);
+	context.reset();
 	SLOG_INFO(logger, "{} stopped", app_name);
 	return EXIT_SUCCESS;
 } catch(const std::exception& e) {
+	stopped.store(true);
 	SLOG_FATAL(logger, e.what());
 	return EXIT_FAILURE;
 }
@@ -263,7 +267,7 @@ void Service::initialise(const opts::variables_map& args) try {
 
 	ClientContextBuilder ctx_builder(
 		*ctx->config_store, *ctx->dispatcher, *ctx->queue, *ctx->rpc_account,
-		*ctx->rpc_character, *ctx->rpc_realm, rate_limit_opts, logger
+		*ctx->rpc_character, *ctx->rpc_realm, rate_limit_opts, logger, local_world_
 	);
 
 	ClientConnectionBuilder cc_builder(*ctx->alloc_provider, *ctx->dispatcher, logger);
@@ -306,6 +310,7 @@ void Service::initialise(const opts::variables_map& args) try {
 
 		SLOG_INFO(logger, "{} started successfully in {}", app_name,
 			utility::time_elapsed_format(ctx->start_time));
+		mark_startup_ready();
 	});
 } catch(...) {
 	stop_flag.release();
@@ -452,6 +457,10 @@ void Service::seed_xorshift_rng() {
 	std::ranges::generate(rng::xorshift::seed, engine);
 }
 
+void Service::set_local_world_bridge(std::shared_ptr<map::LocalWorldBridge> bridge) {
+	local_world_ = std::move(bridge);
+}
+
 void Service::stop() {
 	if(stopped.exchange(true)) {
 		return;
@@ -463,14 +472,22 @@ void Service::stop() {
 	// this all needs to be reworked, waiting to switch to coroutines
 	boost::asio::post(ctx->service_pool->get(0), [&] {
 		auto ctx = context.get();
+		ctx->server->shutdown();
 		ctx->sessions->stop();
 		ctx->cmd_exec->signal_stop();
 		ctx->timer->stop();
-		ctx->server->shutdown();
 		ctx->rpc_discovery->stop();
 		ctx->port_daemon.reset();
 		ctx->queue->shutdown();
 		ctx->rpc->shutdown();
+		// Each live channel owns a recurring tracking timer. Closing its
+		// socket alone does not release that timer; remove the realm's
+		// handlers on the owning I/O thread before draining the pool.
+		ctx->rpc->deregister_handler(*ctx->rpc_discovery);
+		ctx->rpc->deregister_handler(*ctx->rpc_world);
+		ctx->rpc->deregister_handler(*ctx->rpc_character);
+		ctx->rpc->deregister_handler(*ctx->rpc_account);
+		ctx->rpc->deregister_handler(*ctx->rpc_realm);
 		stop_flag.release();
 	});
 }

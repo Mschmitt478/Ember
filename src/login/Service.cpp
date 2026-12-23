@@ -302,6 +302,7 @@ void Service::initialise(const opts::variables_map& args) {
 			utility::time_elapsed_format(time));
 
 		start_time = std::chrono::steady_clock::now();
+		mark_startup_ready();
 	});
 }
 
@@ -382,8 +383,12 @@ void Service::stop() {
 		ctx->thread_pool->shutdown();
 		ctx->server->shutdown();
 		ctx->metrics_poll->shutdown();
-		ctx->monitor->shutdown();
+		if(ctx->monitor) {
+			ctx->monitor->shutdown();
+		}
 		ctx->rpc->shutdown();
+		ctx->rpc->deregister_handler(*ctx->rpc_realm);
+		ctx->rpc->deregister_handler(*ctx->rpc_account);
 	});
 }
 

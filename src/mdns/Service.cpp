@@ -75,6 +75,7 @@ void Service::initialise(const opts::variables_map& args) {
 			utility::time_elapsed_format(time));
 
 		start_time = std::chrono::steady_clock::now();
+		mark_startup_ready();
 	});
 }
 
@@ -87,7 +88,16 @@ void Service::stop() {
 
 	boost::asio::post(ioc, [&] {
 		auto ctx = context.get();
-		ctx->server->shutdown();
+		if(ctx->spark) {
+			ctx->spark->shutdown();
+			if(ctx->nsd_service) {
+				ctx->spark->deregister_handler(*ctx->nsd_service);
+			}
+		}
+
+		if(ctx->server) {
+			ctx->server->shutdown();
+		}
 	});
 }
 

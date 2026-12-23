@@ -27,6 +27,7 @@ public:
 	void remove(const std::string& key);
 	std::shared_ptr<RemotePeer> find(const std::string& key);
 	void notify_remove_handler(Handler& handler);
+	void shutdown();
 };
 
 } // spark, ember

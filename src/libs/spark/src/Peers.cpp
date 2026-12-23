@@ -40,4 +40,11 @@ void Peers::notify_remove_handler(Handler& handler) {
 	}
 }
 
+void Peers::shutdown() {
+	std::lock_guard guard(lock_);
+	for(auto& peer : peers_ | std::views::values) {
+		peer->shutdown();
+	}
+}
+
 } // spark, ember
