@@ -97,18 +97,21 @@ void initiate_player_login(ClientContext& ctx, const PlayerLogin& event) {
 	cinematic->sequence_id = 84; // temp
 	ctx.send(cinematic);
 
+	// The existing demonstration path does not establish world ownership.
+	// Keep its legacy identity, but use one snapshot for both initial
+	// location and self-create instead of sending two different positions.
+	const auto& spawn = protocol::server::prototype_player;
 	protocol::smsg_login_verify_world verify_world;
-	verify_world->map = 0;
-	verify_world->position.x = -6240.32f;
-	verify_world->position.y = 331.033f;
-	verify_world->position.z = 382.758;
-	verify_world->orientation = 0.f;
+	if(!protocol::server::populate_login_verify(verify_world.payload, spawn)) {
+		return;
+	}
 	ctx.send(verify_world);
 
 	protocol::smsg_tutorial_flags tutorial_flags;
 	ctx.send(tutorial_flags);
 
-	protocol::smsg_update_object update_object;
+	protocol::smsg_create_player_object update_object;
+	update_object->player = spawn;
 	ctx.send(update_object);
 
 	protocol::smsg_login_settimespeed time_speed;

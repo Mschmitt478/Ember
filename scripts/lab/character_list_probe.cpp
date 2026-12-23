@@ -7,6 +7,12 @@
 #include <CharacterClientStub.h>
 #include <world/MapPlayerHandoff.h>
 #include <world/MapRunner.h>
+#include <protocol/server/UpdateObject.h>
+#include <protocol/server/LoginVerifyWorld.h>
+#include <spark/buffers/BinaryStream.h>
+#include <spark/buffers/BufferAdaptor.h>
+#include <bit>
+#include <vector>
 #include <array>
 #include <atomic>
 #include <limits>
@@ -31,6 +37,7 @@ struct Arrival {
 	std::uint64_t id;
 	std::int32_t map_id;
 	SpawnPosition position;
+	std::uint8_t race, class_id, gender, level;
 };
 
 class Probe final : public ember::services::CharacterClient {
@@ -81,7 +88,8 @@ public:
 			}
 			// Copy before the response buffer is released. No map work runs
 			// in this network callback.
-			arrival_ = Arrival{row->id(), static_cast<std::int32_t>(row->map()), position};
+			arrival_ = Arrival{row->id(), static_cast<std::int32_t>(row->map()), position,
+			                   row->race(), row->class_(), row->gender(), row->level()};
 			finish(true, "Character list returned Fixtureton (level 7) from MySQL.");
 		});
 	}
@@ -98,6 +106,61 @@ public:
 	bool done() const { return done_; }
 	std::optional<Arrival> arrival() const { return arrival_; }
 };
+
+// Encode real outgoing payloads from a known synthetic roster identity and
+// the exact position observed on the owning map thread. Fixture appearance
+// values below are not a general DBC appearance loader or live admission.
+bool verify_spawn_packets(const Arrival& arrival, const ember::map::PlayerState::Player& owned) {
+    using namespace ember::protocol;
+    const server::PlayerSpawn spawn{
+        arrival.id, static_cast<std::uint32_t>(owned.map_id),
+        owned.position.x, owned.position.y, owned.position.z, owned.position.orientation,
+        73, 110, arrival.level, 1, arrival.race, arrival.class_id, arrival.gender, 1, 49, 49
+    };
+    smsg_login_verify_world verify;
+    smsg_create_player_object object;
+    object->player = spawn;
+    if(!server::populate_login_verify(verify.payload, spawn)) {
+        return false;
+    }
+    std::vector<std::uint8_t> verify_bytes, object_bytes;
+    spark::io::BufferAdaptor verify_buffer(verify_bytes);
+    spark::io::BinaryStream verify_stream(verify_buffer, spark::io::endian::little);
+    spark::io::BufferAdaptor object_buffer(object_bytes);
+    spark::io::BinaryStream object_stream(object_buffer, spark::io::endian::little);
+    if(!verify->write_to_stream(verify_stream) || !object->write_to_stream(object_stream) ||
+       verify_bytes.size() != 20 || object_bytes.size() != 132) {
+        return false;
+    }
+    const auto le = [](const auto& bytes, std::size_t offset, std::size_t width) {
+        std::uint64_t value = 0;
+        for(std::size_t i = 0; i < width; ++i) {
+            value |= static_cast<std::uint64_t>(bytes.at(offset + i)) << (i * 8);
+        }
+        return value;
+    };
+    if(le(verify_bytes, 0, 4) != spawn.map ||
+       le(object_bytes, 88, 8) != spawn.guid ||
+       object_bytes[6] != 3 || le(object_bytes, 7, 2) != spawn.guid ||
+       le(object_bytes, 112, 4) != arrival.level ||
+       le(object_bytes, 120, 4) != 0x01000101u) {
+        return false;
+    }
+    // Verify all four coordinates independently against the authoritative
+    // snapshot, not only against each other.
+    const std::array values{spawn.x, spawn.y, spawn.z, spawn.orientation};
+    for(std::size_t i = 0; i < values.size(); ++i) {
+        const auto bits = std::bit_cast<std::uint32_t>(values[i]);
+        if(le(verify_bytes, 4 + 4*i, 4) != bits ||
+           le(object_bytes, 19 + 4*i, 4) != bits) {
+            return false;
+        }
+    }
+    std::cout << "PASS: encoded server world verification and self-create packets for roster character "
+              << spawn.guid << " at map " << spawn.map << " (" << spawn.x << ", " << spawn.y
+              << ", " << spawn.z << "), level " << spawn.level << "; no client.\n";
+    return true;
+}
 
 // Lab-only caller: an already retrieved synthetic roster row. No external
 // world listener, no real-player admission and no changes to RPC handlers.
@@ -176,6 +239,10 @@ bool replay_arrival(ember::log::Logger& logger, const Arrival& arrival) {
 	if(!player || player->map_id != arrival.map_id || player->position != destination ||
 	   player->updates == 0 || players.size() != 1) {
 		std::cerr << "Re-entry did not restore the captured position.\n";
+		return false;
+	}
+	if(!verify_spawn_packets(arrival, *player)) {
+		std::cerr << "Player packet verification failed.\n";
 		return false;
 	}
 	std::cout << "Map runner moved character " << arrival.id << " to (" << player->position.x << ", "

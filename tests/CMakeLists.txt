@@ -73,6 +73,11 @@ target_link_libraries(world_movement_probe PRIVATE Threads::Threads)
 add_test(NAME WorldPlayerMovement COMMAND world_movement_probe)
 set_tests_properties(WorldPlayerMovement PROPERTIES TIMEOUT 15)
 install(TARGETS world_movement_probe RUNTIME DESTINATION ${CMAKE_INSTALL_PREFIX}/tools)
+add_executable(player_spawn_probe ${CMAKE_SOURCE_DIR}/scripts/lab/player_spawn_probe.cpp)
+target_include_directories(player_spawn_probe PRIVATE ${CMAKE_SOURCE_DIR}/src/libs/protocol/include)
+add_test(NAME PlayerSpawnPackets COMMAND player_spawn_probe)
+set_tests_properties(PlayerSpawnPackets PROPERTIES TIMEOUT 15)
+install(TARGETS player_spawn_probe RUNTIME DESTINATION ${CMAKE_INSTALL_PREFIX}/tools)
 
 add_custom_command(TARGET ${EXECUTABLE_NAME} PRE_BUILD
                    COMMAND ${CMAKE_COMMAND} -E copy_directory

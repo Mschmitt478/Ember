@@ -14,6 +14,7 @@ set(CLIENT_MESSAGES
 set(SERVER_MESSAGES
     include/protocol/server/CharEnum.h
     include/protocol/server/UpdateObject.h
+    include/protocol/server/PlayerSpawn.h
     include/protocol/server/ChannelNotify.h
 )
 

@@ -19,6 +19,8 @@ on:
       - 'scripts/lab/db_smoke.py'
       - 'scripts/lab/dbc_preflight.py'
       - 'src/world/**'
+      - 'src/libs/protocol/**'
+      - 'scripts/lab/player_spawn_probe.cpp'
       - 'scripts/lab/world_smoke.py'
       - 'scripts/lab/test_world_smoke.py'
       - 'src/character/**'

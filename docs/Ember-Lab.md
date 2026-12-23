@@ -248,3 +248,34 @@ Fusion tests remain required. Roll back to
 `8078d983b358f144cd224e57499fd2223fcd7716` if new startup fails; there is
 no migration. A successful smoke is only a prerequisite to client login,
 world entry and movement, not proof they work.
+
+### Match the player's world verification and self-create payloads
+
+The upstream temporary WorldEnter handler used different fixed coordinates
+for login verification and the player create block. The typed 5875
+`PlayerSpawn` snapshot now builds both from one source, with the existing
+PackedGuid encoder, legacy field mask, health/level/appearance and precise
+coordinate fields. It reproduces the original 131-byte prototype block
+exactly; arbitrary admitted identities can require a different packed
+GUID length. The existing temporary initial-world path still uses the
+old prototype identity (no new character admission); it now agrees on
+one location. Actual world admission must supply authoritative metadata
+and the owned snapshot before that path can be called playable.
+
+Standalone no-assets C++20 replay:
+
+```sh
+c++ -std=c++20 -Wall -Wextra -Werror -pedantic -Isrc/libs/protocol/include \
+  scripts/lab/player_spawn_probe.cpp -o /tmp/ember-spawn-packets &&
+  /tmp/ember-spawn-packets
+```
+
+The probe compares the full legacy bytes, then proves that non-legacy
+character 9201's identity, location and level agree in the two outputs.
+The real disposable roster/map replay (`character_smoke.py --enumerate`)
+also encodes the actual generated world verification packet and ordinary
+self-create payload with real `BinaryStream`, from the final owned
+snapshot and roster identity. Synthetic display/faction/health constants
+do not represent full player stats. No client, database write, external
+admission, auth/crypto change, or movement routing is tested. Rollback
+to `4fb0e74477c28a76afee3d719998eecd0428f1ce`.

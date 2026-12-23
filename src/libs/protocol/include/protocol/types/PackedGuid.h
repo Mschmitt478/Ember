@@ -10,6 +10,7 @@
 
 #include <bit>
 #include <climits>
+#include <cstddef>
 #include <cstdint>
 
 namespace ember::protocol {
@@ -29,7 +30,7 @@ struct PackedGuid final {
 		std::uint8_t mask = 0;
 		std::uint8_t set = 0;
 
-		for(auto i = 0; i < sizeof(std::uint64_t); ++i) {
+		for(std::size_t i = 0; i < sizeof(std::uint64_t); ++i) {
 			const auto seg_mask = static_cast<std::uint64_t>(0xff) << (i * CHAR_BIT);
 
 			if(guid & seg_mask) {
@@ -49,7 +50,7 @@ struct PackedGuid final {
 		// send the set bytes
 		std::uint8_t sent = 0;
 
-		for(auto i = 0; i < sizeof(std::uint64_t); ++i) {
+		for(std::size_t i = 0; i < sizeof(std::uint64_t); ++i) {
 			const auto byte = static_cast<std::uint8_t>((guid >> (i * CHAR_BIT)) & 0xff);
 
 			if(!byte) {
