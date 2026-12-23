@@ -103,7 +103,9 @@ public:
 	}
 
 	void stop() {
-		running_ = false;
+		if(!running_.exchange(false)) {
+			return;
+		}
 
 		for(auto& worker : workers_) {
 			auto& timer = worker.timer;

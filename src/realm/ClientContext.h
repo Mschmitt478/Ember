@@ -15,6 +15,7 @@
 #include "ClientLogHelper.h"
 #include "ConnectionDefines.h"
 #include "Forwards.h"
+#include "../world/LocalWorldBridge.h"
 #include <protocol/Concepts.h>
 #include <protocol/StreamResult.h>
 #include <ratelimit/RateLimit.h>
@@ -74,7 +75,7 @@ public:
 	ClientContext(Executor& executor, const ConfigStore& cfg_store, EventDispatcher& dispatcher,
 				  RealmQueue& queue, AccountClient& account_rpc, CharacterClient& character_rpc,
 				  const RealmService& realm_rpc, RateLimitOptions rate_limit_opts,
-				  log::Logger& logger);
+				  log::Logger& logger, std::shared_ptr<map::LocalWorldBridge> local_world = {});
 
 	std::string_view whoami() const;
 
@@ -118,6 +119,8 @@ public:
 	bool is_active() const;
 
 	StateContext state_ctx;
+	std::shared_ptr<map::LocalWorldBridge> local_world;
+	std::uint64_t local_login_attempt = 0;
 	std::optional<AccountInfo> account;
 	const ConfigStore& cfg_store;
 	EventDispatcher& dispatcher; // this won't be needed once RPCs use coroutines

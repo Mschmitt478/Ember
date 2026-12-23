@@ -9,6 +9,7 @@ set(LIBRARY_NAME service)
 add_library(${LIBRARY_NAME} INTERFACE
     include/service/Config.h
 	include/service/Service.h
+    include/service/StartupGate.h
 )
 
 target_include_directories(${LIBRARY_NAME} INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)

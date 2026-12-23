@@ -82,12 +82,23 @@ void SessionManager::update_peak() {
 }
 
 void SessionManager::enqueue(DeferredClient client) {
-	queue_.enqueue(std::move(client));
+	std::lock_guard guard(sessions_lock_);
+	if(!stopping_) {
+		queue_.enqueue(std::move(client));
+	}
 }
 
 void SessionManager::stop() {
+	{
+		std::lock_guard guard(sessions_lock_);
+		stopping_ = true;
+		timer_.cancel();
+	}
+	// The periodic collector may not have consumed the last accepted
+	// clients. Drain those deferred owners while their executors and
+	// allocators still exist; enqueue now refuses late additions.
+	process_queue();
 	std::lock_guard guard(sessions_lock_);
-	timer_.cancel();
 	sessions_.clear();
 	slots_.reset();
 }

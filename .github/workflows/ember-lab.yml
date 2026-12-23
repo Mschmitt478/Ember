@@ -1,0 +1,31 @@
+name: Ember lab
+
+on:
+  pull_request:
+    branches: [lab/integration]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ember-lab-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  baseline:
+    name: ember-lab-build-and-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out the PR merge candidate
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Build and run upstream tests
+        run: |
+          git rev-parse HEAD
+          docker build --progress plain --target builder \
+            --build-arg build_type=Debug \
+            --tag ember-lab-m0:ci .
+          docker image inspect ember-lab-m0:ci --format '{{.Id}}'

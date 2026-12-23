@@ -29,6 +29,15 @@ struct PlayerLogin final : Event {
 	const std::uint64_t character_id_;
 };
 
+struct PlayerLoginRoster final : Event {
+	PlayerLoginRoster(std::uint64_t attempt, rpc::Character::Status status, std::vector<Character> characters)
+		: Event{EventType::player_login_roster}, attempt(attempt), status(status), characters(std::move(characters)) {}
+
+	std::uint64_t attempt;
+	rpc::Character::Status status;
+	std::vector<Character> characters;
+};
+
 struct QueuePosition final : Event {
 	explicit QueuePosition(std::size_t position)	
 		: Event { EventType::queue_update_position },

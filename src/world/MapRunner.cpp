@@ -7,6 +7,7 @@
  */
 
 #include "MapRunner.h"
+#include "MapPlayerHandoff.h"
 #include "Watchdog.h"
 #include <logger/Logger.h>
 #include <shared/utility/Timing.h>
@@ -23,22 +24,16 @@ const auto TARGET_UPDATE_TIME { 1000ms / UPDATE_FREQUENCY };
 const auto TIME_PERIOD = 1ms;
 const auto WATCHDOG_PERIOD = 120s;
 
-// placeholder
-void update(std::chrono::milliseconds delta) {
-	
-}
-
 /* 
  * We can't always guarantee the update rate on a server and may
- * wish to slow it down as required, so the main update loop uses
- * a variable rather than fixed time step. If a subsystem wishes
- * to use a fixed time step, it can still do so by running its own
- * timing loop within the update.
+ * wish to slow it down as required. The update counter records
+ * observed ticks, not elapsed time or simulated movement.
  * 
  * A monotonic clock is being used as we don't want any changes in
  * system time (e.g. DST) to impact the game logic.
  */
-void run(log::Logger& log, const bool& stop_flag) {
+void run(log::Logger& log, const std::atomic_bool& stop_flag, PlayerState& players, PlayerHandoff& handoff,
+         std::function<void()> on_first_tick) {
 	LOG_TRACE(log, log_func);
 
 	const utility::ScopedTimerPeriod timer_guard(TIME_PERIOD);
@@ -46,8 +41,7 @@ void run(log::Logger& log, const bool& stop_flag) {
 	/*
 	 * If we can't increase timer resolution, the worst that happens
 	 * is that timers/sleep may overshoot and cause a drop in update
-	 * rate, but it shouldn't affect the game logic since it'll be
-	 * accounted for in the delta.
+	 * rate. No elapsed-time game logic is implemented here yet.
 	 */
 	if(!timer_guard.success()) {
 		const auto src = std::source_location::current();
@@ -56,15 +50,20 @@ void run(log::Logger& log, const bool& stop_flag) {
 
 	Watchdog watchdog(WATCHDOG_PERIOD, log);
 
-	auto previous = std::chrono::steady_clock::now() - TARGET_UPDATE_TIME;
+	bool first_tick = true;
 
-	while(!stop_flag) {
+	while(!stop_flag.load(std::memory_order_relaxed)) {
 		const auto begin = std::chrono::steady_clock::now();
-		const auto delta = begin - previous;
-		const auto delta_ms = std::chrono::duration_cast<std::chrono::milliseconds>(delta);
-
-		update(delta_ms);
+		tick_players(players, handoff);
 		watchdog.notify();
+
+		if(first_tick) {
+			SLOG_INFO(log, "World map loop completed its first tick");
+			first_tick = false;
+			if(on_first_tick) {
+				on_first_tick();
+			}
+		}
 
 		const auto end = std::chrono::steady_clock::now();
 		const auto update_time = end - begin;
@@ -80,9 +79,8 @@ void run(log::Logger& log, const bool& stop_flag) {
 		if(update_time < TARGET_UPDATE_TIME) {
 			std::this_thread::sleep_for(TARGET_UPDATE_TIME - update_time);
 		}
-
-		previous = begin;
 	}
+	handoff.close();
 }
 
 } // map, ember

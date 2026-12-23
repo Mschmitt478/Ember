@@ -17,8 +17,9 @@ namespace ember::realm {
 ClientContext::ClientContext(Executor& executor, const ConfigStore& cfg_store, EventDispatcher& dispatcher,
                              RealmQueue& queue, AccountClient& account_rpc, CharacterClient& character_rpc,
                              const RealmService& realm_rpc, RateLimitOptions rate_limit_opts,
-                             log::Logger& logger)
+                             log::Logger& logger, std::shared_ptr<map::LocalWorldBridge> local_world)
 	: timer_(executor)
+	, local_world(std::move(local_world))
 	, cfg_store(cfg_store)
 	, dispatcher(dispatcher)
 	, queue(queue)

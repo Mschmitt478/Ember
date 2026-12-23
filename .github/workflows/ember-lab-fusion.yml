@@ -1,0 +1,76 @@
+name: Ember lab Fusion smoke
+
+on:
+  pull_request:
+    branches: [lab/m0-bootstrap, lab/integration]
+    paths:
+      - 'scripts/lab/fusion_smoke.py'
+      - 'scripts/lab/test_fusion_smoke.py'
+      - 'scripts/lab/character_smoke.py'
+      - 'scripts/lab/character_list_probe.cpp'
+      - 'scripts/lab/character_list_fixture.sql'
+      - 'src/tools/CMakeLists.txt'
+      - 'scripts/lab/test_character_smoke.py'
+      - 'scripts/lab/stack_smoke.py'
+      - 'scripts/lab/solo_playtest.py'
+      - 'scripts/lab/solo_relay.py'
+      - 'scripts/lab/test_solo_playtest.py'
+      - 'scripts/lab/test_stack_smoke.py'
+      - 'src/realm/**'
+      - 'src/login/**'
+      - 'src/account/**'
+      - 'scripts/lab/db_smoke.py'
+      - 'scripts/lab/dbc_preflight.py'
+      - 'src/world/**'
+      - 'src/fusion/**'
+      - 'src/libs/core/service/**'
+      - 'scripts/lab/local_world_bridge_probe.cpp'
+      - 'scripts/lab/local_world_service_probe.cpp'
+      - 'src/libs/protocol/**'
+      - 'scripts/lab/player_spawn_probe.cpp'
+      - 'scripts/lab/world_smoke.py'
+      - 'scripts/lab/test_world_smoke.py'
+      - 'src/character/**'
+      - 'src/fusion/**'
+      - 'src/mdns/**'
+      - '.github/workflows/ember-lab-fusion.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ember-lab-fusion-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  boot:
+    name: ember-lab-fusion-discovery
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Verify isolated profile generation
+        run: python3 -m unittest discover -s scripts/lab -v
+      - name: Build exact candidate and run upstream tests
+        run: |
+          git rev-parse HEAD
+          docker build --progress plain --target builder --build-arg build_type=Debug --tag ember-lab-fusion:local .
+      - name: Boot real Fusion twice without host networking
+        run: |
+          python3 scripts/lab/fusion_smoke.py
+          python3 scripts/lab/fusion_smoke.py
+      - name: Boot Fusion with character service and disposable MySQL
+        run: python3 scripts/lab/character_smoke.py
+      - name: Retrieve a seeded character through the live character service
+        run: python3 scripts/lab/character_smoke.py --enumerate
+      - name: Tick the real world loop and reject an absent map
+        run: python3 scripts/lab/world_smoke.py
+      - name: Boot all six services and verify live realm advertisement
+        run: python3 scripts/lab/character_smoke.py --stack
+      - name: Boot all six services in one opt-in Fusion process
+        run: python3 scripts/lab/character_smoke.py --combined
+      - name: Provision generated solo account and verify host-only playable topology
+        run: python3 scripts/lab/solo_playtest.py --synthetic-check

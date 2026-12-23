@@ -16,6 +16,7 @@
 #include <login/Service.h>
 #include <mdns/Service.h>
 #include <world/Service.h>
+#include <world/LocalWorldBridge.h>
 #include <commands/Commands.h>
 #include <logger/Logger.h>
 #include <logger/CommandSink.h>
@@ -34,6 +35,7 @@ struct Params {
 	std::shared_ptr<commands::Command> registry;
 	opts::variables_map* args;
 	log::Logger* logger;
+	std::shared_ptr<map::LocalWorldBridge> local_world;
 };
 
 template<typename func_type>
@@ -223,6 +225,9 @@ ServiceRunner create_runner(const ServiceIndex idx, const Params& params,
 	// finally, create the service and assign it to a runner wrapper (coroutines when?)
 	auto service = create_service<fn>(idx, *service_logger, *params.registry);
 	service.logger = std::move(service_logger);
+	if(params.local_world) {
+		service.service->set_local_world_bridge(params.local_world);
+	}
 	print_defaulted(opts, *service.logger);
 	return ServiceRunner(std::move(service), std::move(opts));
 }
