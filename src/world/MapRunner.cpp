@@ -32,7 +32,8 @@ const auto WATCHDOG_PERIOD = 120s;
  * A monotonic clock is being used as we don't want any changes in
  * system time (e.g. DST) to impact the game logic.
  */
-void run(log::Logger& log, const std::atomic_bool& stop_flag, PlayerState& players, PlayerHandoff& handoff) {
+void run(log::Logger& log, const std::atomic_bool& stop_flag, PlayerState& players, PlayerHandoff& handoff,
+         std::function<void()> on_first_tick) {
 	LOG_TRACE(log, log_func);
 
 	const utility::ScopedTimerPeriod timer_guard(TIME_PERIOD);
@@ -59,6 +60,9 @@ void run(log::Logger& log, const std::atomic_bool& stop_flag, PlayerState& playe
 		if(first_tick) {
 			SLOG_INFO(log, "World map loop completed its first tick");
 			first_tick = false;
+			if(on_first_tick) {
+				on_first_tick();
+			}
 		}
 
 		const auto end = std::chrono::steady_clock::now();

@@ -12,6 +12,8 @@
 #include <commands/Commands.h>
 #include <service/Service.h>
 #include <boost/program_options.hpp>
+#include <atomic>
+#include <memory>
 #include <string>
 #include <thread>
 
@@ -24,6 +26,8 @@ class ServiceRunner final {
 	ServiceContext context_;
 	opts::variables_map opts_;
 	bool running_;
+	bool ordered_ = false;
+	std::shared_ptr<std::atomic_bool> finished_;
 
 public:
 	ServiceRunner(ServiceContext context, opts::variables_map args);
@@ -35,9 +39,11 @@ public:
 	ServiceRunner(ServiceRunner&) = delete;
 	ServiceRunner& operator=(ServiceRunner&) = delete;
 
-	void run();
+	void run(bool ordered = false);
 	void stop();
 	bool is_stopped() const;
+	bool startup_ready() const;
+	bool finished() const;
 	const ServiceContext& context() const;
 };
 

@@ -408,3 +408,34 @@ c++ -std=c++23 -pthread -Wall -Wextra -Werror -pedantic \
 Full replay: build the pinned checkout then use
 `python3 scripts/lab/character_smoke.py --image ember-lab-fusion:local --enumerate`.
 Rollback: `f1fe1f6cf2812c6999f1f5d08c523ba824245619`.
+
+### Boot the actual solo realm in one Fusion process
+
+For the opted-in local-world profile only, Fusion starts providers in
+dependency order: mDNS, account, character, world, realm, login. The
+service runner waits for explicit readiness from each actual service, not
+a guessed sleep or TCP connection; world readiness occurs after its first
+map tick. A 30-second readiness deadline or early worker exit prevents the
+next dependent from starting. Cooperative startup cancellation requests
+wait until initialization finishes before calling the idempotent stop
+method, so a partially constructed service is not stopped through an
+uninitialized context. Normal shutdown stops in reverse dependency order.
+The default-off startup and separate-service fixtures remain intact.
+
+The startup gate CTest exercises early and simultaneous cancellation.
+The new isolated combined smoke performs two fresh boots with the
+original six Fusion services in *one* process, checks the live advertised
+realm and published world mailbox, and tests an invalid map profile that
+must fail without starting realm/login and unwind earlier providers.
+The MariaDB/MySQL fixture remains read-only and loopback-only. No security,
+authentication or client asset changes.
+
+```sh
+docker build --target builder --build-arg build_type=Debug -t ember-lab-fusion:local .
+python3 scripts/lab/character_smoke.py --image ember-lab-fusion:local --combined
+```
+
+No original client session has been verified. A valid locally provisioned
+account, one real starter-map character and user-provided compatible DBC
+inputs are still necessary for the stock client acceptance.
+Rollback: `3c08f9b48aef6f00928f361886d4610bc7f8a7fb`.

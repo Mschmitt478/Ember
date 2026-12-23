@@ -152,7 +152,7 @@ def check_cleanup(engine, name):
         db.checked(result, "remove " + name)
 
 
-def smoke(engine, builder_id, mysql_id, startup_timeout, enumerate_fixture, stack_fixture=False):
+def smoke(engine, builder_id, mysql_id, startup_timeout, enumerate_fixture, stack_fixture=False, combined_fixture=False):
     key = uuid.uuid4().hex
     database = "ember-character-db-" + key
     service = "ember-character-fusion-" + key
@@ -183,12 +183,12 @@ def smoke(engine, builder_id, mysql_id, startup_timeout, enumerate_fixture, stac
         result = db.sql(engine, database, provision)
         if result.returncode:
             raise db.SmokeError("Could not provision the disposable read-only fixture user")
-        extra = ["--stack"] if stack_fixture else (["--enumerate"] if enumerate_fixture else [])
+        extra = ["--combined"] if combined_fixture else (["--stack"] if stack_fixture else (["--enumerate"] if enumerate_fixture else []))
         result = db.run(
             engine, "run", "--rm", "-i", "--name", service, "--network", "container:" + database,
             "--cap-drop", "ALL", "--read-only", "--tmpfs", "/tmp:rw,size=32m",
             "--entrypoint", "/usr/bin/python3", builder_id, INSIDE, "--inside", *extra,
-            input_text=password + "\n", timeout=180 if stack_fixture else 70,
+            input_text=password + "\n", timeout=180 if (stack_fixture or combined_fixture) else 70,
         )
         print(result.stdout, end="", flush=True)
         db.checked(result, "run the isolated Fusion character profile")
@@ -216,17 +216,19 @@ def main():
                         help="also verify the ordinary internal character-list RPC with synthetic data")
     parser.add_argument("--stack", action="store_true",
                         help="boot all six existing services and verify realm advertisement")
+    parser.add_argument("--combined", action="store_true",
+                        help="verify ordered single-process Fusion startup, stopping, and failed-world unwind")
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not 1 <= args.startup_timeout <= 600:
         parser.error("--startup-timeout must be 1–600 seconds")
     try:
-        if args.stack and args.enumerate:
-            parser.error("--stack and --enumerate are separate smoke modes")
+        if sum((args.stack, args.enumerate, args.combined)) > 1:
+            parser.error("--stack, --combined and --enumerate are separate smoke modes")
         if args.inside:
-            if args.stack:
+            if args.stack or args.combined:
                 from stack_smoke import inside as stack_inside
-                stack_inside()
+                stack_inside(combined=args.combined)
             else:
                 inside(args.enumerate)
             return 0
@@ -239,11 +241,14 @@ def main():
         mysql_id = db.checked(mysql, "inspect MySQL image")
         print(f"Fusion builder: {image}; MySQL: {mysql_id}", flush=True)
         for attempt in (1, 2):
-            smoke(args.engine, image, mysql_id, args.startup_timeout, args.enumerate, args.stack)
+            smoke(args.engine, image, mysql_id, args.startup_timeout, args.enumerate, args.stack, args.combined)
             print(f"Boot {attempt}/2 verified; both containers removed.", flush=True)
     except (db.SmokeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         print(f"Character smoke FAILED: {exc}", file=sys.stderr)
         return 1
+    if args.combined:
+        print("PASS: two fresh combined six-service stacks advertised the realm and rejected an absent world.")
+        return 0
     if args.stack:
         print("PASS: two fresh six-service stacks advertised the seeded realm and shut down.")
         return 0

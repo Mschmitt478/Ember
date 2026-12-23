@@ -132,6 +132,23 @@ def make_profiles(install, work, data, password):
     return profiles
 
 
+def make_combined_profile(work, profiles, reject=False):
+    base = read_template(profiles["mdns"])
+    base["lab"] = {"local_world": "true"}
+    for name in ORDER:
+        service_profile = read_template(profiles[name])
+        base[name].update(active="true", config=service_profile[name]["config"])
+    if reject:
+        world = read_template(Path(base["world"]["config"]))
+        world["world"]["map_id"] = str(MAP_ID + 1)
+        missing = work / "world.missing.conf"
+        write_config(missing, world)
+        base["world"]["config"] = str(missing)
+    path = work / ("combined.missing.conf" if reject else "combined.fusion.conf")
+    write_config(path, base)
+    return path
+
+
 def read_log(path):
     return path.read_text(encoding="utf-8", errors="replace")
 
@@ -158,7 +175,63 @@ def wait_ready(name, proc, log):
     print(f"Ready: {name} ({PORTS[name]})", flush=True)
 
 
-def inside():
+def run_combined(work, profiles, reject=False):
+    path = make_combined_profile(work, profiles, reject)
+    log = work / ("combined.missing.stdout" if reject else "combined.stdout")
+    with log.open("wb") as out:
+        proc = subprocess.Popen(
+            ["stdbuf", "-oL", "-eL", str(INSTALL / "fusion"), "--config", str(path)],
+            cwd=work, env={**os.environ, "LD_LIBRARY_PATH": "/usr/local/lib"},
+            stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+    try:
+        if reject:
+            if proc.wait(timeout=40) == 0:
+                raise db.SmokeError("Combined Fusion accepted an unknown map")
+            trace = read_log(log)
+            if ("Local Fusion startup failed: world did not remain ready" not in trace or
+                "Local Fusion startup complete" in trace or
+                "Local Fusion service ready: realm" in trace or
+                "Local Fusion service ready: login" in trace or
+                READY["realm"] + " started successfully" in trace or
+                READY["login"] + " started successfully" in trace or
+                "Local world bridge published" in trace):
+                raise db.SmokeError("Invalid world did not prevent dependent client services")
+            for name in ("character", "account", "mdns"):
+                if "Local Fusion service stopped: " + name not in trace:
+                    raise db.SmokeError("Failed local startup did not unwind an initialized provider")
+            print("PASS: combined Fusion refused absent map before starting realm/login and stopped providers.", flush=True)
+            return
+        for name in ORDER:
+            wait_ready(name, proc, log)
+        deadline = time.monotonic() + 5
+        while "Local Fusion startup complete" not in read_log(log):
+            if proc.poll() is not None or time.monotonic() >= deadline:
+                raise db.SmokeError("Combined Fusion never reported completion")
+            time.sleep(0.05)
+        trace = read_log(log)
+        ready = ["Local Fusion service ready: " + name for name in ORDER]
+        if (not all(marker in trace for marker in ready) or
+            [trace.index(marker) for marker in ready] != sorted(trace.index(marker) for marker in ready) or
+            "Local world bridge published" not in trace):
+            raise db.SmokeError("Missing or out-of-order readiness or real world bridge")
+        print("PASS: one Fusion process booted all six services in dependency order; login advertised realm and world bridge is published.", flush=True)
+        proc.send_signal(signal.SIGTERM)
+        if proc.wait(timeout=35) or DONE not in read_log(log) or "[fatal]" in read_log(log).lower():
+            raise db.SmokeError("Combined Fusion failed clean shutdown")
+        trace = read_log(log)
+        stopped = ["Local Fusion service stopped: " + name for name in reversed(ORDER)]
+        if (not all(marker in trace for marker in stopped) or
+            [trace.index(marker) for marker in stopped] != sorted(trace.index(marker) for marker in stopped)):
+            raise db.SmokeError("Missing reverse dependency shutdown")
+        print("PASS: one Fusion process stopped all six services in reverse dependency order. No client login.", flush=True)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        print(f"--- combined ({'missing map' if reject else 'valid'}) ---\n{read_log(log)}", flush=True)
+
+
+def inside(combined=False):
     if {name for _, name in socket.if_nameindex()} != {"lo"}:
         raise db.SmokeError("Refusing to boot outside isolated loopback")
     password = sys.stdin.readline(64).strip()
@@ -167,6 +240,10 @@ def inside():
     with tempfile.TemporaryDirectory(prefix="ember-stack-") as directory:
         work = Path(directory)
         profiles = make_profiles(INSTALL, work, generate_dbcs(work), password)
+        if combined:
+            run_combined(work, profiles)
+            run_combined(work, profiles, reject=True)
+            return
         running = []
         try:
             for name in ORDER:

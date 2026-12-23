@@ -92,7 +92,7 @@ int Service::run(const boost::program_options::variables_map& args) {
 	SLOG_INFO(logger, "{} started successfully in {}", app_name, utility::time_elapsed_format(time));
 	start_time = time;
 
-	map::run(logger, stop_flag, players, *handoff);
+	map::run(logger, stop_flag, players, *handoff, [this] { mark_startup_ready(); });
 	binding.reset();
 
 	// temp bits again

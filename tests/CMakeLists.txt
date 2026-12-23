@@ -100,6 +100,13 @@ add_test(NAME LocalPlayerEntry COMMAND local_player_entry_probe)
 set_tests_properties(LocalPlayerEntry PROPERTIES TIMEOUT 15)
 install(TARGETS local_player_entry_probe RUNTIME DESTINATION ${CMAKE_INSTALL_PREFIX}/tools)
 
+add_executable(startup_gate_probe ${CMAKE_SOURCE_DIR}/scripts/lab/startup_gate_probe.cpp)
+target_include_directories(startup_gate_probe PRIVATE ${CMAKE_SOURCE_DIR}/src/libs/core/service/include)
+target_link_libraries(startup_gate_probe PRIVATE Threads::Threads)
+add_test(NAME ServiceStartupGate COMMAND startup_gate_probe)
+set_tests_properties(ServiceStartupGate PROPERTIES TIMEOUT 15)
+install(TARGETS startup_gate_probe RUNTIME DESTINATION ${CMAKE_INSTALL_PREFIX}/tools)
+
 add_custom_command(TARGET ${EXECUTABLE_NAME} PRE_BUILD
                    COMMAND ${CMAKE_COMMAND} -E copy_directory
                    ${CMAKE_SOURCE_DIR}/tests/test_data ${CMAKE_CURRENT_BINARY_DIR}/test_data)

@@ -302,6 +302,7 @@ void Service::initialise(const opts::variables_map& args) {
 			utility::time_elapsed_format(time));
 
 		start_time = std::chrono::steady_clock::now();
+		mark_startup_ready();
 	});
 }
 

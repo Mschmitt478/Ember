@@ -67,3 +67,5 @@ jobs:
         run: python3 scripts/lab/world_smoke.py
       - name: Boot all six services and verify live realm advertisement
         run: python3 scripts/lab/character_smoke.py --stack
+      - name: Boot all six services in one opt-in Fusion process
+        run: python3 scripts/lab/character_smoke.py --combined

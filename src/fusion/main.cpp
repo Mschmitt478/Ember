@@ -27,6 +27,9 @@
 #ifdef WITH_MIMALLOC
 #include <mimalloc/mimalloc-new-delete.h>
 #endif
+#include <array>
+#include <chrono>
+#include <thread>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -39,6 +42,8 @@ namespace opts = boost::program_options;
 
 constexpr cstring_view app_name { "Fusion" };
 std::unordered_map<std::string, ServiceRunner> runners;
+// Providers first, consumers last, and reverse order on shutdown.
+constexpr std::array local_order{"mdns", "account", "character", "world", "realm", "login"};
 
 opts::variables_map parse_arguments(int, const char*[]);
 int launch(const opts::variables_map&, commands::Command& root, log::Logger&);
@@ -211,30 +216,86 @@ int launch(const opts::variables_map& args, commands::Command& root, log::Logger
 		}
 	}
 
-	for(auto& runner : runners | std::views::values) {
-		runner.run();
-	}
-
-	// start signal handling
+	// Install signal handling before waiting on any provider. Only the
+	// main thread performs shutdown, including during local startup.
 	boost::asio::io_context ioc;
 	boost::asio::signal_set signals(ioc, SIGINT, SIGTERM);
-
+	bool signal_received = false;
 	signals.async_wait([&](auto error, auto signal) {
-		SLOG_DEBUG(logger, "Received signal {}({})", utility::sig_str(signal), signal);
-		signals.clear();
-		stop_services();
+		if(!error) {
+			SLOG_DEBUG(logger, "Received signal {}({})", utility::sig_str(signal), signal);
+			signal_received = true;
+			signals.clear();
+		}
 	});
 
-	ioc.run();
+	if(glob_params.local_world) {
+		using namespace std::chrono_literals;
+		for(const auto* name : local_order) {
+			auto it = runners.find(name);
+			if(it == runners.end()) {
+				continue;
+			}
+			auto& runner = it->second;
+			runner.run(true);
+			const auto deadline = std::chrono::steady_clock::now() + 30s;
+			// The provider must report actual service readiness, not just
+			// thread creation, a guessed delay, or an external socket probe.
+			while(!runner.startup_ready() && !runner.finished() &&
+			      std::chrono::steady_clock::now() < deadline && !signal_received) {
+				ioc.poll();
+				std::this_thread::sleep_for(10ms);
+			}
+			if(signal_received) {
+				stop_services();
+				return EXIT_SUCCESS;
+			}
+			if(runner.finished() || !runner.startup_ready()) {
+				SLOG_ERROR(logger, "Local Fusion startup failed: {} did not remain ready", name);
+				stop_services();
+				return EXIT_FAILURE;
+			}
+			SLOG_INFO(logger, "Local Fusion service ready: {}", name);
+		}
+		// All selected providers must still be alive before reporting success.
+		for(const auto& runner : runners | std::views::values) {
+			if(runner.finished()) {
+				SLOG_ERROR(logger, "A local Fusion service exited during startup");
+				stop_services();
+				return EXIT_FAILURE;
+			}
+		}
+		SLOG_INFO(logger, "Local Fusion startup complete");
+	} else {
+		for(auto& runner : runners | std::views::values) {
+			runner.run();
+		}
+	}
+	if(!signal_received) {
+		ioc.run();
+	}
+	stop_services();
 	return EXIT_SUCCESS;
 } catch(const std::exception& e) {
 	SLOG_FATAL(logger, e.what());
+	stop_services();
 	return EXIT_FAILURE;
 }
 
 void stop_services() {
-	for(auto& runner : runners | std::views::values) {
-		runner.stop();
+	if(glob_params.local_world) {
+		for(const auto* name : local_order | std::views::reverse) {
+			if(auto it = runners.find(name); it != runners.end() && !it->second.is_stopped()) {
+				it->second.stop();
+				if(glob_params.logger) {
+					SLOG_INFO(glob_params.logger, "Local Fusion service stopped: {}", name);
+				}
+			}
+		}
+	} else {
+		for(auto& runner : runners | std::views::values) {
+			runner.stop();
+		}
 	}
 }
 

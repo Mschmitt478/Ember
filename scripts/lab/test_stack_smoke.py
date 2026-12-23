@@ -5,7 +5,7 @@ import unittest
 
 from character_smoke import HEADER
 from fusion_smoke import SERVICES, read_template
-from stack_smoke import ORDER, PORTS, make_profiles, synthetic_category
+from stack_smoke import ORDER, PORTS, make_profiles, make_combined_profile, synthetic_category
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -41,6 +41,20 @@ class StackSmokeTest(unittest.TestCase):
                     self.assertEqual(sc[service]["builds"], "1, 12, 1, 5875")
                 if service == "login":
                     self.assertEqual(sc["integrity"], read_5875_integrity(REPO))
+
+
+    def test_combined_profile_activation_and_failure_fixture(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            profiles = make_profiles(REPO, work, work / "dbcs", "a" * 48)
+            cfg = read_template(make_combined_profile(work, profiles))
+            self.assertTrue(cfg["lab"].getboolean("local_world"))
+            self.assertEqual([n for n in ORDER if cfg[n].getboolean("active")], list(ORDER))
+            rejected = read_template(make_combined_profile(work, profiles, reject=True))
+            self.assertTrue(all(rejected[n]["config"] == cfg[n]["config"] for n in ORDER if n != "world"))
+            valid_world = read_template(Path(cfg["world"]["config"]))
+            invalid_world = read_template(Path(rejected["world"]["config"]))
+            self.assertEqual(invalid_world["world"].getint("map_id"), valid_world["world"].getint("map_id") + 1)
 
 
 def read_5875_integrity(repo):

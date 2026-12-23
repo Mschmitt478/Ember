@@ -100,10 +100,12 @@ int Service::run(const opts::variables_map& args) try {
 	stop_wait.join();
 
 	// Destroy service-owned I/O objects while their stopped pool still exists.
+	stopped.store(true);
 	context.reset();
 	SLOG_INFO(logger, "{} stopped", app_name);
 	return EXIT_SUCCESS;
 } catch(const std::exception& e) {
+	stopped.store(true);
 	SLOG_FATAL(logger, e.what());
 	return EXIT_FAILURE;
 }
@@ -308,6 +310,7 @@ void Service::initialise(const opts::variables_map& args) try {
 
 		SLOG_INFO(logger, "{} started successfully in {}", app_name,
 			utility::time_elapsed_format(ctx->start_time));
+		mark_startup_ready();
 	});
 } catch(...) {
 	stop_flag.release();
