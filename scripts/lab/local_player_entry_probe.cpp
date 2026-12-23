@@ -264,6 +264,81 @@ int main() {
     map::tick_players(state, *mailbox);
     std::cout << "PASS: reconnect revalidation rejects a stale pre-write roster; fresh retry restores committed position.\n";
     std::cout << "PASS: disconnect checkpoints only observed movement, fences replacement during write, and releases ownership.\n";
+    using Checkpoint = LocalPlayerEntry::Checkpoint;
+    std::promise<void> periodic_started, release_periodic;
+    auto periodic_entered = periodic_started.get_future();
+    auto periodic_proceed = release_periodic.get_future();
+    std::vector<dal::PositionCheckpoint> periodic_writes;
+    auto periodic_writer = std::make_shared<map::LocalPositionWriter>([&](const auto& cp) {
+        periodic_writes.push_back(cp);
+        if(periodic_writes.size() == 1) {
+            periodic_started.set_value();
+            periodic_proceed.wait();
+        }
+        return true;
+    });
+    {
+        LocalPlayerEntry entry(mailbox, row);
+        map::tick_players(state, *mailbox);
+        require(entry.poll() == Poll::ready, "periodic fixture admitted");
+        const auto due = std::chrono::steady_clock::now() + LocalPlayerEntry::checkpoint_interval + 1s;
+        require(entry.poll_checkpoint(periodic_writer, due) == Checkpoint::idle,
+                "clean idle character never writes");
+        require(entry.queue_position({20,-20,57,2}) && entry.poll_movement() == Motion::pending,
+                "periodic motion submitted");
+        map::tick_players(state, *mailbox);
+        require(entry.poll_movement() == Motion::idle, "periodic motion acknowledged");
+        require(entry.poll_checkpoint(periodic_writer) == Checkpoint::deferred && entry.checkpoint_pending_or_dirty(),
+                "dirty character waits for interval");
+        require(entry.poll_checkpoint(periodic_writer, due) == Checkpoint::pending &&
+                periodic_entered.wait_for(2s) == std::future_status::ready, "due dirty snapshot reaches backend");
+        require(entry.poll_checkpoint(periodic_writer, due + 1s) == Checkpoint::pending,
+                "no overlapping periodic write");
+        require(entry.queue_position({21,-19,57,2.5f}) && entry.poll_movement() == Motion::pending,
+                "movement during a pending periodic save remains available");
+        map::tick_players(state, *mailbox);
+        require(entry.poll_movement() == Motion::idle, "newer position acknowledged during save");
+        entry.begin_logout();
+        require(entry.poll_logout(periodic_writer) == Logout::pending, "logout waits for periodic baseline");
+        release_periodic.set_value();
+        const auto deadline = std::chrono::steady_clock::now() + 2s;
+        auto logged_out = entry.poll_logout(periodic_writer);
+        while(logged_out == Logout::pending && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(1ms);
+            logged_out = entry.poll_logout(periodic_writer);
+        }
+        require(logged_out == Logout::saved, "logout saves final dirty position after periodic commit");
+    }
+    periodic_writer->close();
+    map::tick_players(state, *mailbox);
+    require(periodic_writes.size() == 2 &&
+            periodic_writes[0].before == dal::CharacterPosition{12.5f,-34.25f,56.75f,1.25f} &&
+            periodic_writes[0].after == dal::CharacterPosition{20,-20,57,2} &&
+            periodic_writes[1].before == periodic_writes[0].after &&
+            periodic_writes[1].after == dal::CharacterPosition{21,-19,57,2.5f},
+            "periodic write advances CAS baseline for explicit logout");
+    std::cout << "PASS: periodic checkpoint is dirty-only and interval-bounded; logout waits and uses its committed baseline.\n";
+    auto refused_periodic = std::make_shared<map::LocalPositionWriter>([](const auto&) { return false; });
+    {
+        LocalPlayerEntry entry(mailbox, row);
+        map::tick_players(state, *mailbox);
+        require(entry.poll() == Poll::ready, "failed periodic fixture admitted");
+        require(entry.queue_position({20,-20,57,2}) && entry.poll_movement() == Motion::pending,
+                "failed periodic fixture movement queued");
+        map::tick_players(state, *mailbox);
+        require(entry.poll_movement() == Motion::idle, "failed periodic fixture movement acknowledged");
+        const auto due = std::chrono::steady_clock::now() + LocalPlayerEntry::checkpoint_interval + 1s;
+        require(entry.poll_checkpoint(refused_periodic, due) == Checkpoint::pending, "failed write submitted");
+        refused_periodic->close();
+        require(entry.poll_checkpoint(refused_periodic, due) == Checkpoint::failed,
+                "periodic conflict reported rather than claiming save");
+        entry.begin_logout();
+        require(entry.poll_logout(refused_periodic) == Logout::failed &&
+                !entry.checkpoint_on_disconnect(refused_periodic).valid(),
+                "uncertain periodic baseline must not be reused on logout or disconnect");
+    }
+    map::tick_players(state, *mailbox);
+    std::cout << "PASS: failed periodic checkpoint never advances baseline or reports logout success.\n";
     auto absent = row;
     absent.map = 4243;
     LocalPlayerEntry missing(mailbox, absent);

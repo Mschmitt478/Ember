@@ -64,6 +64,8 @@ public:
     enum class Poll { pending, ready, failed };
     enum class Motion { idle, pending, failed };
     enum class Logout { pending, saved, failed };
+    enum class Checkpoint { idle, deferred, pending, saved, failed };
+    static constexpr auto checkpoint_interval = std::chrono::seconds(30);
 
     LocalPlayerEntry(std::shared_ptr<map::PlayerHandoff> mailbox, Character row)
         : mailbox_(std::move(mailbox)), row_(std::move(row)),
@@ -107,6 +109,8 @@ public:
         }
         spawn_ = snapshot;
         acknowledged_ = owned.position;
+        durable_ = owned.position;
+        checkpoint_due_ = std::chrono::steady_clock::now() + checkpoint_interval;
         return Poll::ready;
     }
 
@@ -172,13 +176,45 @@ public:
         return Motion::idle;
     }
 
+    // Periodic, bounded, dirty-only writes. Each successful acknowledgment
+    // advances the compare-and-set baseline; movement may continue while
+    // the writer owns its snapshot. Never issue two writes for one owner.
+    [[nodiscard]] Checkpoint poll_checkpoint(const std::shared_ptr<map::LocalPositionWriter>& writer,
+        std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) {
+        if(!spawn_ || !lease_ || logout_started_ || checkpoint_failed_) {
+            return Checkpoint::failed;
+        }
+        if(periodic_save_.valid()) {
+            return finish_periodic();
+        }
+        if(durable_ == acknowledged_) {
+            return Checkpoint::idle;
+        }
+        if(now < checkpoint_due_) {
+            return Checkpoint::deferred;
+        }
+        const auto checkpoint = position_checkpoint();
+        if(!writer || !checkpoint.valid()) {
+            checkpoint_failed_ = true;
+            return Checkpoint::failed;
+        }
+        periodic_target_ = acknowledged_;
+        checkpoint_due_ = now + checkpoint_interval;
+        periodic_save_ = writer->submit(checkpoint, lease_);
+        return Checkpoint::pending;
+    }
+
+    [[nodiscard]] bool checkpoint_pending_or_dirty() const {
+        return !checkpoint_failed_ && (periodic_save_.valid() || durable_ != acknowledged_);
+    }
+
     // Freeze new movement on explicit logout. Drain already-queued map
     // requests, then persist only the position the map actually accepted.
     // Retain the owner until the database writer acknowledges the commit.
     void begin_logout() { logout_started_ = true; }
 
     [[nodiscard]] Logout poll_logout(const std::shared_ptr<map::LocalPositionWriter>& writer) {
-        if(!logout_started_ || disconnect_started_ || !spawn_ || !lease_ || logout_failed_) {
+        if(!logout_started_ || disconnect_started_ || !spawn_ || !lease_ || logout_failed_ || checkpoint_failed_) {
             return Logout::failed;
         }
         if(logout_done_) {
@@ -194,6 +230,11 @@ public:
             }
             logout_done_ = true;
             return Logout::saved;
+        }
+        if(periodic_save_.valid()) {
+            const auto result = finish_periodic();
+            if(result == Checkpoint::pending) { return Logout::pending; }
+            if(result == Checkpoint::failed) { return Logout::failed; }
         }
         const auto motion = poll_movement();
         if(motion == Motion::pending) {
@@ -233,7 +274,12 @@ public:
         disconnect_started_ = true;
         logout_started_ = true;
         queued_.reset();
-        if(!spawn_ || !lease_ || logout_done_ || logout_failed_ || save_.valid() || !writer) {
+        if(!spawn_ || !lease_ || logout_done_ || logout_failed_ || checkpoint_failed_ || save_.valid() || !writer) {
+            return {};
+        }
+        // If the periodic write is still in flight it retains the lease.
+        // Never enqueue a second CAS using an unconfirmed baseline.
+        if(periodic_save_.valid() && finish_periodic() != Checkpoint::saved) {
             return {};
         }
         const auto checkpoint = position_checkpoint();
@@ -253,9 +299,21 @@ public:
     }
 
 private:
+    Checkpoint finish_periodic() {
+        if(periodic_save_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+            return Checkpoint::pending;
+        }
+        if(periodic_save_.get() != map::LocalPositionWriter::Result::saved) {
+            checkpoint_failed_ = true;
+            return Checkpoint::failed;
+        }
+        durable_ = periodic_target_;
+        return Checkpoint::saved;
+    }
+
     dal::PositionCheckpoint position_checkpoint() const {
         return {row_.id, row_.account_id, row_.realm_id, row_.map,
-                {row_.position.x, row_.position.y, row_.position.z, row_.orientation},
+                {durable_.x, durable_.y, durable_.z, durable_.orientation},
                 {acknowledged_.x, acknowledged_.y, acknowledged_.z, acknowledged_.orientation}};
     }
 
@@ -268,6 +326,11 @@ private:
     std::future<map::PlayerHandoff::Reply> movement_;
     std::chrono::steady_clock::time_point movement_deadline_{};
     map::SpawnPosition acknowledged_{};
+    map::SpawnPosition durable_{};
+    map::SpawnPosition periodic_target_{};
+    std::chrono::steady_clock::time_point checkpoint_due_{};
+    std::future<map::LocalPositionWriter::Result> periodic_save_;
+    bool checkpoint_failed_ = false;
     std::uint64_t accepted_moves_ = 0;
     bool disconnect_started_ = false;
     bool logout_started_ = false;

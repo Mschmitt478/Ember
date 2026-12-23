@@ -264,9 +264,24 @@ void poll_local_motion(ClientContext& ctx) {
 		         state.character_id, position.x, position.y, position.z);
 		state.movement_logged = true;
 	}
-	if(motion == Motion::pending && !state.movement_timer) {
+	using Checkpoint = LocalPlayerEntry::Checkpoint;
+	const auto checkpoint = state.local_entry->poll_checkpoint(ctx.local_world->acquire_writer());
+	if(checkpoint == Checkpoint::failed) {
+		LOG_ERROR(ctx.logger, "Local periodic position checkpoint failed for character {}", state.character_id);
+		ctx.state_update(ClientState::cs_session_closed);
+		return;
+	}
+	if(checkpoint == Checkpoint::saved) {
+		LOG_DEBUG(ctx.logger, "Local periodic position checkpoint committed for character {}", state.character_id);
+	}
+	if((motion == Motion::pending || checkpoint == Checkpoint::pending) && !state.movement_timer) {
 		state.movement_timer = true;
+		state.checkpoint_timer = false;
 		ctx.start_timer(std::chrono::milliseconds(50));
+	} else if(state.local_entry->checkpoint_pending_or_dirty() && !state.movement_timer && !state.checkpoint_timer) {
+		// An idle but dirty character still saves when the interval expires.
+		state.checkpoint_timer = true;
+		ctx.start_timer(std::chrono::seconds(1));
 	}
 }
 
@@ -323,6 +338,7 @@ void poll_local_entry(ClientContext& ctx) {
 	}
 	if(ctx.local_world && state.state == State::entered) {
 		state.movement_timer = false;
+		state.checkpoint_timer = false;
 		poll_local_motion(ctx);
 		return;
 	}

@@ -269,7 +269,7 @@ def inside(kind, resume=False, fixture_step=None):
             if not stop_requested:
                 # Do not print credentials or private DBC content. Check the
                 # locally generated account's actual roster through live RPC.
-                probe_mode = {"save": "--solo-persist", "disconnect": "--solo-disconnect", "restore": "--solo-restored"}.get(
+                probe_mode = {"save": "--solo-persist", "disconnect": "--solo-disconnect", "periodic": "--solo-periodic", "restore": "--solo-restored"}.get(
                     fixture_step, "--solo-resume" if resume else "--solo")
                 subprocess.run([str(INSTALL / "tools/ember-lab-character-list"), probe_mode],
                                cwd=work, timeout=25 if fixture_step else 10, check=True)
@@ -450,7 +450,7 @@ def main():
     parser.add_argument("--inside", choices=("dbc", "mpq", "synthetic"), help=argparse.SUPPRESS)
     parser.add_argument("--relay", choices=PORTS, type=int, help=argparse.SUPPRESS)
     parser.add_argument("--resume-roster", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--fixture-step", choices=("save", "disconnect", "restore"), help=argparse.SUPPRESS)
+    parser.add_argument("--fixture-step", choices=("save", "disconnect", "periodic", "restore"), help=argparse.SUPPRESS)
     parser.add_argument("--state-dir", type=Path, help="opt-in private persistent solo realm directory (0700)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dbc-dir", type=Path, help="already extracted, local 5875 client DBC directory")
@@ -484,7 +484,7 @@ def main():
         if args.persistent_check:
             # This test owns a random, labeled volume and a private temporary
             # directory. Never touch a pre-existing player volume.
-            for save_mode in ("save", "disconnect"):
+            for save_mode in ("save", "disconnect", "periodic"):
                 with tempfile.TemporaryDirectory(prefix="ember-solo-state-fixture-") as directory:
                     state_path = Path(directory) / "state"
                     state = SoloState(state_path, args.engine, mysql)

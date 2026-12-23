@@ -27,6 +27,7 @@ struct Context {
 	std::optional<LocalPlayerEntry> local_entry;
 	bool active_mover = true;
 	bool movement_timer = false;
+	bool checkpoint_timer = false;
 	bool movement_logged = false;
 };
 

@@ -577,9 +577,9 @@ The launcher refuses arbitrary, incomplete, missing, mismatched or busy
 state instead of silently starting over.
 
 Use `python3 scripts/lab/solo_playtest.py --persistent-check` with a built
-image and local MySQL image to exercise two separate temporary synthetic
-realms: live character roster, map movement and production logout or
-session-disconnect save, clean stop of both services and MySQL, fresh
+image and local MySQL image to exercise three separate temporary synthetic
+realms: live character roster, map movement and production logout,
+session-disconnect, or periodic save, clean stop of both services and MySQL, fresh
 containers using the retained volume, and exact saved position retrieved
 via the new live roster. Each fixture removes only its own uniquely labelled
 generated volume. No proprietary client or assets are used.
@@ -616,3 +616,23 @@ write, then admitted after it completes; revalidation refuses that stale
 row and accepts the exact saved position on a fresh retry. The database
 fixture performs the same comparison against an actual committed MySQL
 row, with the cold roster returned by a separate Character Service.
+
+### M2: periodic recovery point
+
+The opt-in solo profile now checkpoints a changed, map-acknowledged
+position at most once per 30 seconds per session. The realm polls dirty
+idle sessions once a second, never waits for the database, and starts no
+second write while the first is outstanding. Only an acknowledged database
+commit advances the CAS baseline; explicit logout waits for this pending
+commit and saves any newer acknowledged motion from the new baseline.
+A disconnect during an outstanding periodic write retains that save's
+lease and does not enqueue a conflicting CAS. Failures close the session
+rather than report an uncertain save. Uncommitted motion (including recent
+movement during that write) can still be lost; the interval is not an
+absolute storage guarantee under backend failure or scheduling delay.
+
+The additional independent synthetic persistence fixture commits a periodic
+checkpoint, advances the in-memory position, then deliberately drops the
+session without either final save. Cold Fusion and MySQL restart must
+restore the periodic checkpoint, not the later unsaved coordinate. This
+models lost session state, not a literal power outage or a client test.

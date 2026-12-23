@@ -479,7 +479,7 @@ bool replay_arrival(ember::log::Logger& logger, const Arrival& arrival,
 	return true;
 }
 bool save_solo(ember::log::Logger& logger, const Arrival& arrival, const std::shared_ptr<ember::map::LocalPositionWriter>& writer,
-               bool disconnect) {
+               bool disconnect, bool periodic) {
     using namespace std::chrono_literals;
     using namespace ember::realm::world_enter;
     using namespace ember::protocol;
@@ -504,6 +504,28 @@ bool save_solo(ember::log::Logger& logger, const Arrival& arrival, const std::sh
        !replay_motion<msg_move_start_forward_c>(*local, MovementFlags::mf_forward, solo_saved) ||
        !replay_motion<msg_move_stop_c>(*local, MovementFlags::mf_none, solo_saved)) {
         return false;
+    }
+    if(periodic) {
+        const auto due = std::chrono::steady_clock::now() + LocalPlayerEntry::checkpoint_interval + 1s;
+        using Checkpoint = LocalPlayerEntry::Checkpoint;
+        if(local->poll_checkpoint(writer, due) != Checkpoint::pending) { return false; }
+        auto result = local->poll_checkpoint(writer, due);
+        const auto finish = std::chrono::steady_clock::now() + 8s;
+        while(result == Checkpoint::pending && std::chrono::steady_clock::now() < finish) {
+            std::this_thread::sleep_for(10ms);
+            result = local->poll_checkpoint(writer, due);
+        }
+        if(result != Checkpoint::saved || local->checkpoint_pending_or_dirty()) { return false; }
+        if(!replay_motion<msg_move_start_forward_c>(*local, MovementFlags::mf_forward,
+                {solo_saved.x + 10, solo_saved.y, solo_saved.z, solo_saved.orientation})) {
+            return false;
+        }
+        // Model loss of the session without logout or disconnect checkpoint.
+        // Cold database restart must restore the earlier periodic commit,
+        // not any movement accepted only in memory after it.
+        local.reset();
+        std::cout << "PASS: periodic checkpoint committed before synthetic session loss; later unpersisted position discarded. No client.\n";
+        return true;
     }
     if(disconnect) {
         // Submit another unacknowledged coordinate, then release the realm
@@ -536,7 +558,8 @@ bool save_solo(ember::log::Logger& logger, const Arrival& arrival, const std::sh
 int main(int argc, char** argv) try {
 	const std::string_view mode = argc == 2 ? argv[1] : "";
 	const bool solo_disconnect = mode == "--solo-disconnect";
-	const bool solo_persist = mode == "--solo-persist" || solo_disconnect;
+	const bool solo_periodic = mode == "--solo-periodic";
+	const bool solo_persist = mode == "--solo-persist" || solo_disconnect || solo_periodic;
     const bool resume_solo = mode == "--solo-resume";
     const bool solo = mode == "--solo" || solo_persist || resume_solo || mode == "--solo-restored";
 	const bool persist = mode == "--persist" || solo_persist;
@@ -582,7 +605,7 @@ int main(int argc, char** argv) try {
     auto dao = ember::dal::character_dao(pool.get());
     auto writer = std::make_shared<ember::map::LocalPositionWriter>(
         [&dao](const auto& checkpoint) { return dao.checkpoint_position(checkpoint); });
-    if(!(solo_persist ? save_solo(logger, *arrival, writer, solo_disconnect) : replay_arrival(logger, *arrival, writer))) {
+    if(!(solo_persist ? save_solo(logger, *arrival, writer, solo_disconnect, solo_periodic) : replay_arrival(logger, *arrival, writer))) {
         return 1;
     }
     writer->close();
