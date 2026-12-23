@@ -5,6 +5,8 @@
  */
 
 #include <CharacterClientStub.h>
+#include <character/InitHelpers.h>
+#include <shared/database/daos/CharacterDAO.h>
 #include <realm/states/LocalPlayerEntry.h>
 #include <realm/states/LocalMovement.h>
 #include <realm/states/LocalInitialState.h>
@@ -54,6 +56,7 @@ class Probe final : public ember::services::CharacterClient {
 	bool passed_ = false;
 	std::optional<Arrival> arrival_;
 	bool solo_;
+	bool restored_;
 
 	void finish(bool passed, const char* detail) {
 		if(done_) {
@@ -66,8 +69,8 @@ class Probe final : public ember::services::CharacterClient {
 	}
 
 public:
-	Probe(spark::Server& server, boost::asio::io_context& io, bool solo)
-		: CharacterClient(server), io_(io), solo_(solo) {}
+	Probe(spark::Server& server, boost::asio::io_context& io, bool solo, bool restored = false)
+		: CharacterClient(server), io_(io), solo_(solo), restored_(restored) {}
 
 	void start() { connect("127.0.0.1", solo_ ? 6001 : 16011); }
 
@@ -88,7 +91,7 @@ public:
 			const auto expected_name = solo_ ? "Emberwalker" : "Fixtureton";
 			const auto expected_level = solo_ ? 1 : 7;
 			const auto expected_map = solo_ ? 0 : fixture_map;
-			const SpawnPosition expected_position = solo_ ?
+			const SpawnPosition expected_position = restored_ ? SpawnPosition{15.5f, -30.25f, 56.75f, 2.f} : solo_ ?
 				SpawnPosition{-8949.9501953125f, -132.4929962158203f, 83.53119659423828f, 0.f} : fixture_position;
 			if(row->id() != 9201 || row->account_id() != 9101 || row->realm_id() != 1 || !row->name() ||
 			   row->name()->str() != expected_name ||
@@ -308,7 +311,8 @@ bool replay_motion(ember::realm::world_enter::LocalPlayerEntry& entry,
 
 // Lab-only caller: an already retrieved synthetic roster row. No external
 // world listener, no real-player admission and no changes to RPC handlers.
-bool replay_arrival(ember::log::Logger& logger, const Arrival& arrival) {
+bool replay_arrival(ember::log::Logger& logger, const Arrival& arrival,
+                    const std::shared_ptr<ember::map::LocalPositionWriter>& writer = {}) {
 	using namespace std::chrono_literals;
 	using ember::map::PlayerState;
 	using ember::map::PlayerHandoff;
@@ -403,6 +407,26 @@ bool replay_arrival(ember::log::Logger& logger, const Arrival& arrival) {
             return false;
         }
         std::cout << "PASS: decoded 5875 forward, heartbeat and stop packets and map acknowledged three positions; final (15.5, -30.25, 56.75). No client.\n";
+        if(writer) {
+            // This is the same asynchronous logout helper called by the
+            // realm after normal client logout, with the real scoped DAO.
+            local.begin_logout();
+            if(local.queue_position({99,99,99,0})) {
+                return false;
+            }
+            const auto deadline = std::chrono::steady_clock::now() + 8s;
+            auto result = local.poll_logout(writer);
+            while(result == LocalPlayerEntry::Logout::pending && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(10ms);
+                result = local.poll_logout(writer);
+            }
+            if(result != LocalPlayerEntry::Logout::saved) {
+                std::cerr << "Database position checkpoint failed.\n";
+                return false;
+            }
+            std::cout << "PASS: production logout helper committed the map-acknowledged position to the disposable database. No client.\n";
+        }
+
 
 	}
 
@@ -452,22 +476,75 @@ bool replay_arrival(ember::log::Logger& logger, const Arrival& arrival) {
 }
 
 int main(int argc, char** argv) try {
-	const bool solo = argc == 2 && std::string_view(argv[1]) == "--solo";
-	if(argc != 1 && !solo) {
+	const std::string_view mode = argc == 2 ? argv[1] : "";
+	const bool solo = mode == "--solo";
+	const bool persist = mode == "--persist";
+	const bool restored = mode == "--restored";
+	if(argc != 1 && !solo && !persist && !restored) {
 		return 1;
 	}
 	ember::log::Logger logger;
 	boost::asio::io_context io(1);
 	std::unique_ptr<Probe> probe;
 	spark::Server server(io, "Ember character-list fixture", "127.0.0.1", 0, logger);
-	probe = std::make_unique<Probe>(server, io, solo);
+	probe = std::make_unique<Probe>(server, io, solo, restored);
 	probe->start();
 	io.run_for(std::chrono::seconds(6));
 	if(!probe->done()) {
 		std::cerr << "Timed out waiting for the character-list RPC.\n";
 	}
 	const auto arrival = probe->arrival();
-	return probe->passed() && arrival && (solo || replay_arrival(logger, *arrival)) ? 0 : 1;
+    if(!probe->passed() || !arrival) {
+        return 1;
+    }
+    if(solo) {
+        return 0;
+    }
+    if(restored) {
+        std::cout << "PASS: cold Character Service retrieved the saved position from MySQL. No client.\n";
+        return replay_arrival(logger, *arrival) ? 0 : 1;
+    }
+    if(!persist) {
+        return replay_arrival(logger, *arrival) ? 0 : 1;
+    }
+    // The fixture config exists only inside the disposable no-network boot;
+    // never accept an arbitrary external DB connection from this probe.
+    boost::program_options::variables_map config;
+    using boost::program_options::variable_value;
+    config.insert({"database.config_path", variable_value(std::string("mysql.conf"), false)});
+    config.insert({"database.min_connections", variable_value(static_cast<unsigned short>(1), false)});
+    config.insert({"database.max_connections", variable_value(static_cast<unsigned short>(1), false)});
+    auto pool = ember::character::init_database(config, logger);
+    auto dao = ember::dal::character_dao(pool.get());
+    auto writer = std::make_shared<ember::map::LocalPositionWriter>(
+        [&dao](const auto& checkpoint) { return dao.checkpoint_position(checkpoint); });
+    if(!replay_arrival(logger, *arrival, writer)) {
+        return 1;
+    }
+    writer->close();
+    const auto row = dao.character(arrival->id);
+    const ember::dal::CharacterPosition expected{15.5f, -30.25f, 56.75f, 2.f};
+    if(!row || ember::dal::CharacterPosition{row->position.x,row->position.y,row->position.z,row->orientation} != expected ||
+       row->account_id != arrival->character.account_id || row->realm_id != arrival->character.realm_id ||
+       row->map != arrival->character.map || row->level != arrival->level || row->name != arrival->character.name ||
+       row->zone != arrival->character.zone || row->flags != arrival->character.flags) {
+        return 1;
+    }
+    ember::dal::PositionCheckpoint rejected{arrival->id, arrival->character.account_id,
+        arrival->character.realm_id, arrival->character.map, expected, {20,21,22,0}};
+    auto wrong = rejected;
+    wrong.account_id++;
+    if(dao.checkpoint_position(wrong)) { return 1; }
+    wrong = rejected; wrong.realm_id++;
+    if(dao.checkpoint_position(wrong)) { return 1; }
+    wrong = rejected; wrong.map_id++;
+    if(dao.checkpoint_position(wrong)) { return 1; }
+    wrong = rejected; wrong.before = {12.5f,-34.25f,56.75f,1.25f};
+    if(dao.checkpoint_position(wrong)) { return 1; }
+    wrong = rejected; wrong.after.x = std::numeric_limits<float>::infinity();
+    if(dao.checkpoint_position(wrong)) { return 1; }
+    std::cout << "PASS: scoped checkpoint rejected wrong account, realm, map, stale position and non-finite input.\n";
+    return 0;
 } catch(const std::exception& e) {
 	std::cerr << "Character-list probe failed: " << e.what() << '\n';
 	return 1;

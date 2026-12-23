@@ -92,7 +92,7 @@ def write_character_profile(install, work, data, password):
     return fusion_path
 
 
-def inside(enumerate_fixture):
+def inside(enumerate_fixture, persist_fixture=False):
     if {name for _, name in socket.if_nameindex()} != {"lo"}:
         raise db.SmokeError("Refusing to start: disposable database namespace must be loopback-only")
     password = sys.stdin.readline(64).strip()
@@ -102,46 +102,49 @@ def inside(enumerate_fixture):
         work = Path(temp)
         data = generate_tables(work)
         config = write_character_profile(INSTALL, work, data, password)
-        log = work / "fusion.log"
-        with log.open("wb") as output:
-            process = subprocess.Popen(
-                ["stdbuf", "-oL", "-eL", str(INSTALL / "fusion"), "--config", str(config)],
-                cwd=work, env={**os.environ, "LD_LIBRARY_PATH": "/usr/local/lib"},
-                stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
-            )
-            try:
-                deadline = time.monotonic() + 25
-                while True:
+        # Cold restart the actual Character Service against the same disposable database.
+        probe_modes = ("--persist", "--restored") if persist_fixture else (("" if enumerate_fixture else None),)
+        for probe_arg in probe_modes:
+            log = work / ("fusion" + (probe_arg or "") + ".log")
+            with log.open("wb") as output:
+                process = subprocess.Popen(
+                    ["stdbuf", "-oL", "-eL", str(INSTALL / "fusion"), "--config", str(config)],
+                    cwd=work, env={**os.environ, "LD_LIBRARY_PATH": "/usr/local/lib"},
+                    stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                )
+                try:
+                    deadline = time.monotonic() + 25
+                    while True:
+                        trace = log.read_text(encoding="utf-8", errors="replace")
+                        if process.poll() is not None or "[fatal]" in trace.lower():
+                            raise db.SmokeError("A Fusion service failed before reporting ready")
+                        if READY in trace and CHAR_READY in trace:
+                            break
+                        if time.monotonic() >= deadline:
+                            raise db.SmokeError("Fusion timed out waiting for discovery and character readiness")
+                        time.sleep(0.1)
+                    for port in (PORT, CHAR_PORT):
+                        with socket.create_connection(("127.0.0.1", port), timeout=2):
+                            pass
+                    print("Ready: discovery and character listeners accepted loopback.", flush=True)
+                    if probe_arg is not None:
+                        subprocess.run(
+                            [str(INSTALL / "tools" / "ember-lab-character-list")] + ([probe_arg] if probe_arg else []),
+                            cwd=work, timeout=25, check=True,
+                        )
+                    process.send_signal(signal.SIGTERM)
+                    if process.wait(timeout=12):
+                        raise db.SmokeError("Fusion did not exit with status 0 after SIGTERM")
                     trace = log.read_text(encoding="utf-8", errors="replace")
-                    if process.poll() is not None or "[fatal]" in trace.lower():
-                        raise db.SmokeError("A Fusion service failed before reporting ready")
-                    if READY in trace and CHAR_READY in trace:
-                        break
-                    if time.monotonic() >= deadline:
-                        raise db.SmokeError("Fusion timed out waiting for discovery and character readiness")
-                    time.sleep(0.1)
-                for port in (PORT, CHAR_PORT):
-                    with socket.create_connection(("127.0.0.1", port), timeout=2):
-                        pass
-                print("Ready: discovery and character listeners accepted loopback.", flush=True)
-                if enumerate_fixture:
-                    subprocess.run(
-                        [str(INSTALL / "tools" / "ember-lab-character-list")],
-                        cwd=work, timeout=10, check=True,
-                    )
-                process.send_signal(signal.SIGTERM)
-                if process.wait(timeout=12):
-                    raise db.SmokeError("Fusion did not exit with status 0 after SIGTERM")
-                trace = log.read_text(encoding="utf-8", errors="replace")
-                if not all(marker in trace for marker in (STOPPED, CHAR_STOPPED, DONE)):
-                    raise db.SmokeError("Missing discovery, character, or Fusion shutdown marker")
-                if "[fatal]" in trace.lower():
-                    raise db.SmokeError("A Fusion service logged a fatal error")
-            finally:
-                if process.poll() is None:
-                    process.kill()
-                    process.wait(timeout=5)
-                print(log.read_text(encoding="utf-8", errors="replace"), end="", flush=True)
+                    if not all(marker in trace for marker in (STOPPED, CHAR_STOPPED, DONE)):
+                        raise db.SmokeError("Missing discovery, character, or Fusion shutdown marker")
+                    if "[fatal]" in trace.lower():
+                        raise db.SmokeError("A Fusion service logged a fatal error")
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait(timeout=5)
+                    print(log.read_text(encoding="utf-8", errors="replace"), end="", flush=True)
 
 
 def check_cleanup(engine, name):
@@ -152,7 +155,7 @@ def check_cleanup(engine, name):
         db.checked(result, "remove " + name)
 
 
-def smoke(engine, builder_id, mysql_id, startup_timeout, enumerate_fixture, stack_fixture=False, combined_fixture=False):
+def smoke(engine, builder_id, mysql_id, startup_timeout, enumerate_fixture, stack_fixture=False, combined_fixture=False, persist_fixture=False):
     key = uuid.uuid4().hex
     database = "ember-character-db-" + key
     service = "ember-character-fusion-" + key
@@ -172,7 +175,7 @@ def smoke(engine, builder_id, mysql_id, startup_timeout, enumerate_fixture, stac
         seed = db.checked(db.sql(engine, database, db.LOGIN_QUERY, "ember_login"), "verify character seed")
         if seed.lower().splitlines() != db.LOGIN_EXPECTED:
             raise db.SmokeError("Character seed failed the existing schema checks")
-        if enumerate_fixture:
+        if enumerate_fixture or persist_fixture:
             fixture = Path(__file__).with_name("character_list_fixture.sql").read_text(encoding="utf-8")
             db.checked(db.sql(engine, database, fixture, "ember_login"), "insert synthetic roster")
         # This user exists only in this isolated, disposable database.
@@ -180,18 +183,26 @@ def smoke(engine, builder_id, mysql_id, startup_timeout, enumerate_fixture, stac
             f"CREATE USER '{DB_USER}'@'{DB_HOST}' IDENTIFIED BY '{password}'; "
             f"GRANT SELECT ON ember_login.* TO '{DB_USER}'@'{DB_HOST}';"
         )
+        if persist_fixture:
+            provision += f" GRANT UPDATE (x,y,z,o) ON ember_login.characters TO '{DB_USER}'@'{DB_HOST}';"
         result = db.sql(engine, database, provision)
         if result.returncode:
             raise db.SmokeError("Could not provision the disposable read-only fixture user")
-        extra = ["--combined"] if combined_fixture else (["--stack"] if stack_fixture else (["--enumerate"] if enumerate_fixture else []))
+        extra = ["--persist"] if persist_fixture else (["--combined"] if combined_fixture else (["--stack"] if stack_fixture else (["--enumerate"] if enumerate_fixture else [])))
         result = db.run(
             engine, "run", "--rm", "-i", "--name", service, "--network", "container:" + database,
             "--cap-drop", "ALL", "--read-only", "--tmpfs", "/tmp:rw,size=32m",
             "--entrypoint", "/usr/bin/python3", builder_id, INSIDE, "--inside", *extra,
-            input_text=password + "\n", timeout=180 if (stack_fixture or combined_fixture) else 70,
+            input_text=password + "\n", timeout=180 if (stack_fixture or combined_fixture or persist_fixture) else 70,
         )
         print(result.stdout, end="", flush=True)
         db.checked(result, "run the isolated Fusion character profile")
+        if persist_fixture:
+            stored = db.checked(db.sql(engine, database,
+                "SELECT id,account_id,realm_id,map,x,y,z,o,level FROM characters WHERE id=9201;", "ember_login"),
+                "verify the saved position directly")
+            if stored != "9201\t9101\t1\t4242\t15.5\t-30.25\t56.75\t2\t7":
+                raise db.SmokeError("Persisted character location or identity differs from expected row")
         count_query = (
             "SELECT COALESCE(SUM(TOTAL_CONNECTIONS),0) FROM performance_schema.accounts "
             f"WHERE USER='{DB_USER}'"
@@ -214,6 +225,8 @@ def main():
     parser.add_argument("--startup-timeout", type=int, default=120, metavar="SECONDS")
     parser.add_argument("--enumerate", action="store_true",
                         help="also verify the ordinary internal character-list RPC with synthetic data")
+    parser.add_argument("--persist", action="store_true",
+                        help="checkpoint a map-acknowledged position and cold-restart the Character Service")
     parser.add_argument("--stack", action="store_true",
                         help="boot all six existing services and verify realm advertisement")
     parser.add_argument("--combined", action="store_true",
@@ -223,14 +236,14 @@ def main():
     if not 1 <= args.startup_timeout <= 600:
         parser.error("--startup-timeout must be 1–600 seconds")
     try:
-        if sum((args.stack, args.enumerate, args.combined)) > 1:
-            parser.error("--stack, --combined and --enumerate are separate smoke modes")
+        if sum((args.stack, args.enumerate, args.combined, args.persist)) > 1:
+            parser.error("--stack, --combined, --enumerate and --persist are separate smoke modes")
         if args.inside:
             if args.stack or args.combined:
                 from stack_smoke import inside as stack_inside
                 stack_inside(combined=args.combined)
             else:
-                inside(args.enumerate)
+                inside(args.enumerate, args.persist)
             return 0
         image = db.checked(db.run(args.engine, "image", "inspect", "--format", "{{.Id}}", args.image),
                            "locate the locally built Fusion image")
@@ -241,11 +254,14 @@ def main():
         mysql_id = db.checked(mysql, "inspect MySQL image")
         print(f"Fusion builder: {image}; MySQL: {mysql_id}", flush=True)
         for attempt in (1, 2):
-            smoke(args.engine, image, mysql_id, args.startup_timeout, args.enumerate, args.stack, args.combined)
+            smoke(args.engine, image, mysql_id, args.startup_timeout, args.enumerate, args.stack, args.combined, args.persist)
             print(f"Boot {attempt}/2 verified; both containers removed.", flush=True)
     except (db.SmokeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         print(f"Character smoke FAILED: {exc}", file=sys.stderr)
         return 1
+    if args.persist:
+        print("PASS: both isolated database fixtures saved the scoped final position and restored it after cold Character Service restart.")
+        return 0
     if args.combined:
         print("PASS: two fresh combined six-service stacks advertised the realm and rejected an absent world.")
         return 0

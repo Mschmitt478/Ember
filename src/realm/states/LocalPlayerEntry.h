@@ -9,6 +9,7 @@
 #pragma once
 
 #include "../../world/MapPlayerHandoff.h"
+#include "../../world/LocalPositionWriter.h"
 #include <shared/database/objects/Character.h>
 #include <protocol/server/PlayerSpawn.h>
 #include <chrono>
@@ -62,6 +63,7 @@ class LocalPlayerEntry {
 public:
     enum class Poll { pending, ready, failed };
     enum class Motion { idle, pending, failed };
+    enum class Logout { pending, saved, failed };
 
     LocalPlayerEntry(std::shared_ptr<map::PlayerHandoff> mailbox, Character row)
         : mailbox_(std::move(mailbox)), row_(std::move(row)),
@@ -112,7 +114,7 @@ public:
     // Keep at most one in-flight request and one latest absolute position;
     // the next map tick acknowledges it without blocking the realm worker.
     [[nodiscard]] bool queue_position(map::SpawnPosition position) {
-        if(!spawn_ || !lease_ ||
+        if(!spawn_ || !lease_ || logout_started_ ||
            !std::isfinite(position.x) || !std::isfinite(position.y) ||
            !std::isfinite(position.z) || !std::isfinite(position.orientation)) {
             return false;
@@ -153,6 +155,55 @@ public:
         return Motion::idle;
     }
 
+    // Freeze new movement on explicit logout. Drain already-queued map
+    // requests, then persist only the position the map actually accepted.
+    // Retain the owner until the database writer acknowledges the commit.
+    void begin_logout() { logout_started_ = true; }
+
+    [[nodiscard]] Logout poll_logout(const std::shared_ptr<map::LocalPositionWriter>& writer) {
+        if(!logout_started_ || !spawn_ || !lease_ || logout_failed_) {
+            return Logout::failed;
+        }
+        if(logout_done_) {
+            return Logout::saved;
+        }
+        if(save_.valid()) {
+            if(save_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+                return Logout::pending;
+            }
+            if(save_.get() != map::LocalPositionWriter::Result::saved) {
+                logout_failed_ = true;
+                return Logout::failed;
+            }
+            logout_done_ = true;
+            return Logout::saved;
+        }
+        const auto motion = poll_movement();
+        if(motion == Motion::pending) {
+            return Logout::pending;
+        }
+        if(motion == Motion::failed) {
+            return Logout::failed;
+        }
+        const dal::PositionCheckpoint checkpoint{
+            row_.id, row_.account_id, row_.realm_id, row_.map,
+            {row_.position.x, row_.position.y, row_.position.z, row_.orientation},
+            {acknowledged_.x, acknowledged_.y, acknowledged_.z, acknowledged_.orientation}
+        };
+        if(!checkpoint.valid()) {
+            return Logout::failed;
+        }
+        if(checkpoint.before == checkpoint.after) {
+            logout_done_ = true;
+            return Logout::saved;
+        }
+        if(!writer) {
+            return Logout::failed;
+        }
+        save_ = writer->submit(checkpoint, lease_);
+        return Logout::pending;
+    }
+
     std::uint64_t accepted_moves() const { return accepted_moves_; }
     map::SpawnPosition acknowledged_position() const { return acknowledged_; }
 
@@ -173,6 +224,10 @@ private:
     std::chrono::steady_clock::time_point movement_deadline_{};
     map::SpawnPosition acknowledged_{};
     std::uint64_t accepted_moves_ = 0;
+    bool logout_started_ = false;
+    bool logout_done_ = false;
+    bool logout_failed_ = false;
+    std::future<map::LocalPositionWriter::Result> save_;
 };
 
 } // world_enter, realm, ember

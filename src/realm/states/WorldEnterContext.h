@@ -16,7 +16,7 @@
 namespace ember::realm::world_enter {
 
 enum class State {
-	initiated, waiting_roster, waiting_world, entered
+	initiated, waiting_roster, waiting_world, entered, saving_position
 };
 
 struct Context {

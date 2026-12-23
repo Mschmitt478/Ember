@@ -31,6 +31,7 @@ class EMBER_EXPORT_SERVICE Service final : public ember::Service {
 	boost::asio::io_context ioc;
 	ServiceContext context;
 	std::atomic_bool stopped;
+	std::shared_ptr<map::LocalWorldBridge> local_world_;
 
 	void initialise(const boost::program_options::variables_map& args);
 
@@ -42,6 +43,7 @@ public:
 
 	int run(const boost::program_options::variables_map& args);
 	void stop();
+	void set_local_world_bridge(std::shared_ptr<map::LocalWorldBridge> bridge) override;
 };
 
 extern "C" EMBER_EXPORT_SERVICE Service* create_character(log::Logger& logger, commands::Command& registry);

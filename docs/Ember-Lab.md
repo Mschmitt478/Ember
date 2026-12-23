@@ -517,3 +517,35 @@ and https://github.com/cmangos/mangos-classic/blob/master/src/game/Reputation/Re
 The live-roster probe serializes the same helper and verifies opcode order,
 lengths, bind coordinates and zero initial state, then performs movement.
 Actual stock client entry remains a separate acceptance test.
+
+### M2: explicit logout saves the admitted map position (candidate)
+
+The separate `lab/m2-position-persistence` branch is based on the actual
+client-accepted M1 commit `940bf08d2ef2fe33641cf50364cb9273d20b7ac8`.
+Its first slice is intentionally limited to explicit logout: new movement
+stops, already queued movement drains through the map mailbox, and the
+last acknowledged position is compared-and-set in the character row by a
+bounded character-service-owned writer before the logout-complete packet.
+An in-flight save retains the player lease until the database operation
+finishes. Wrong account, realm, map, stale prior position and non-finite
+coordinates cannot change the row. No network RPC or auth changes.
+The opted-in local Fusion profile alone publishes the writer. The solo
+fixture adds only column-level UPDATE on the disposable character position;
+the remaining existing service access stays read-only.
+
+After building the exact candidate, replay the cold restart fixture:
+
+```sh
+python3 scripts/lab/character_smoke.py --image ember-lab-fusion:local --persist
+```
+
+The fixture uses owned synthetic data and a temporary isolated MySQL.
+It saves the final position reached through the production helper, checks
+wrong-identity/stale/invalid writes, fully stops Fusion, restarts the actual
+Character Service against that same database and retrieves the saved
+roster position. It is not an original-client test. The user-facing check
+is to walk to a distinct location, log out normally, reselect Emberwalker,
+and check the saved location. A forced disconnect before committing
+logout can still lose movement; restarting the entire existing disposable
+launcher creates a fresh database by design. Persistent opt-in local
+database lifecycle and abrupt disconnect checkpoints are separate M2 work.

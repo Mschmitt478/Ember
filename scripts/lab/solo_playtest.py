@@ -342,7 +342,8 @@ def operator(engine, image, mysql, kind, source=None):
                 raise db.SmokeError("Could not create the generated local account/character")
             sql = (
                 f"CREATE USER '{DB_USER}'@'{DB_HOST}' IDENTIFIED BY '{db_password}'; "
-                f"GRANT SELECT ON ember_login.* TO '{DB_USER}'@'{DB_HOST}';"
+                f"GRANT SELECT ON ember_login.* TO '{DB_USER}'@'{DB_HOST}'; "
+                f"GRANT UPDATE (x,y,z,o) ON ember_login.characters TO '{DB_USER}'@'{DB_HOST}';"
             )
             provision = db.sql(engine, database, sql)
             if provision.returncode:

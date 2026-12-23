@@ -31,6 +31,7 @@ on:
       - 'scripts/lab/world_smoke.py'
       - 'scripts/lab/test_world_smoke.py'
       - 'src/character/**'
+      - 'src/libs/shared/shared/database/**'
       - 'src/fusion/**'
       - 'src/mdns/**'
       - '.github/workflows/ember-lab-fusion.yml'
@@ -66,6 +67,8 @@ jobs:
         run: python3 scripts/lab/character_smoke.py
       - name: Retrieve a seeded character through the live character service
         run: python3 scripts/lab/character_smoke.py --enumerate
+      - name: Persist an authoritative character position and restart the Character Service
+        run: python3 scripts/lab/character_smoke.py --persist
       - name: Tick the real world loop and reject an absent map
         run: python3 scripts/lab/world_smoke.py
       - name: Boot all six services and verify live realm advertisement

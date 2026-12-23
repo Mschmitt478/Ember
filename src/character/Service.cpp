@@ -31,6 +31,7 @@
 #endif
 #include <chrono>
 #include <ranges>
+#include <stdexcept>
 #include <cstddef>
 #include <cstdlib>
 #include <cstdint>
@@ -109,6 +110,17 @@ void Service::initialise(const opts::variables_map& args) {
 	SLOG_INFO(logger, "Initialising DAOs...");
 	auto character_dao = dal::character_dao(ctx->conn_pool->get());
 	ctx->character_dao = std::make_unique<decltype(character_dao)>(std::move(character_dao));
+	if(local_world_) {
+		auto writer = std::make_shared<map::LocalPositionWriter>(
+			[dao = ctx->character_dao.get()](const dal::PositionCheckpoint& checkpoint) {
+				return dao->checkpoint_position(checkpoint);
+			});
+		ctx->local_position_writer = local_world_->publish_writer(std::move(writer));
+		if(!ctx->local_position_writer) {
+			throw std::runtime_error("Local character position writer already published");
+		}
+		SLOG_INFO(logger, "Local character position writer published");
+	}
 
 	const Config config {
 		.defer_zone_placement = args["defer_zone_placement"].as<bool>(),
@@ -172,10 +184,15 @@ void Service::stop() {
 		if(ctx->thread_pool) {
 			ctx->thread_pool->shutdown();
 		}
+		ctx->local_position_writer.reset();
 		if(ctx->conn_pool) {
 			ctx->conn_pool->get().close();
 		}
 	});
+}
+
+void Service::set_local_world_bridge(std::shared_ptr<map::LocalWorldBridge> bridge) {
+	local_world_ = std::move(bridge);
 }
 
 Service::~Service() {

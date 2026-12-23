@@ -7,6 +7,10 @@
  */
 #include <realm/states/LocalPlayerEntry.h>
 #include <array>
+#include <atomic>
+#include <future>
+#include <thread>
+#include <chrono>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
@@ -108,6 +112,86 @@ int main() {
     }
     map::tick_players(state, *mailbox);
     require(!state.find(9201), "canceled entry does not strand owner");
+    // Explicit logout drains the already-submitted movement and does not
+    // advertise success before a real write result. A disconnected owner's
+    // pending write retains the map lease until the backend finishes.
+    using namespace std::chrono_literals;
+    using Logout = LocalPlayerEntry::Logout;
+    using Motion = LocalPlayerEntry::Motion;
+    std::promise<void> started, unblock;
+    auto entered_writer = started.get_future();
+    auto proceed = unblock.get_future();
+    std::atomic_uint writes = 0;
+    dal::PositionCheckpoint recorded{};
+    auto writer = std::make_shared<map::LocalPositionWriter>([&](const auto& checkpoint) {
+        recorded = checkpoint;
+        ++writes;
+        started.set_value();
+        proceed.wait();
+        return true;
+    });
+    {
+        LocalPlayerEntry entry(mailbox, row);
+        map::tick_players(state, *mailbox);
+        require(entry.poll() == Poll::ready, "logout fixture admitted");
+        require(entry.queue_position({13, -33, 57, 1.5f}) &&
+                entry.poll_movement() == Motion::pending, "logout drains movement in flight");
+        require(entry.queue_position({15.5f, -30.25f, 56.75f, 2.f}), "queue final position");
+        entry.begin_logout();
+        require(!entry.queue_position({99,99,99,0}), "logout freezes new input");
+        require(entry.poll_logout(writer) == Logout::pending && writes == 0,
+                "no position save before map ack");
+        map::tick_players(state, *mailbox);
+        require(entry.poll_logout(writer) == Logout::pending && writes == 0, "final queued input not yet acknowledged");
+        map::tick_players(state, *mailbox);
+        require(entry.poll_logout(writer) == Logout::pending, "database writer receives final acknowledgment");
+        require(entered_writer.wait_for(2s) == std::future_status::ready, "writer invoked");
+        require(recorded.character_id == row.id && recorded.account_id == row.account_id &&
+                recorded.realm_id == row.realm_id && recorded.map_id == row.map &&
+                recorded.before == dal::CharacterPosition{12.5f,-34.25f,56.75f,1.25f} &&
+                recorded.after == dal::CharacterPosition{15.5f,-30.25f,56.75f,2.f},
+                "scoped checkpoint matches the authoritative map acknowledgment");
+        require(entry.poll_logout(writer) == Logout::pending, "not logged out while DB blocked");
+    }
+    map::tick_players(state, *mailbox);
+    require(state.find(row.id).has_value(), "disconnected pending save retains map lease");
+    {
+        LocalPlayerEntry replacement(mailbox, row);
+        map::tick_players(state, *mailbox);
+        require(replacement.poll() == Poll::failed, "replacement owner cannot race pending save");
+    }
+    unblock.set_value();
+    writer->close();
+    map::tick_players(state, *mailbox);
+    require(!state.find(row.id) && writes == 1, "save drains once then releases disconnected owner");
+    auto lease = std::make_shared<const map::PlayerLease>();
+    require(writer->submit(recorded, lease).get() == map::LocalPositionWriter::Result::stopped,
+            "stale writer closed");
+    auto conflicting_writer = std::make_shared<map::LocalPositionWriter>([](const auto&) { return false; });
+    {
+        LocalPlayerEntry entry(mailbox, row);
+        map::tick_players(state, *mailbox);
+        require(entry.poll() == Poll::ready, "conflicting save admitted");
+        require(entry.queue_position({17, -30, 57, 2.f}), "move before conflict");
+        entry.begin_logout();
+        require(entry.poll_logout(conflicting_writer) == Logout::pending, "queue movement");
+        map::tick_players(state, *mailbox);
+        require(entry.poll_logout(conflicting_writer) == Logout::pending, "queue scoped save");
+        const auto deadline = std::chrono::steady_clock::now() + 2s;
+        Logout result;
+        do {
+            result = entry.poll_logout(conflicting_writer);
+            if(result == Logout::pending) {
+                std::this_thread::sleep_for(1ms);
+            }
+        } while(result == Logout::pending && std::chrono::steady_clock::now() < deadline);
+        require(result == Logout::failed && entry.poll_logout(conflicting_writer) == Logout::failed,
+                "failed DB result never announces successful logout or retries");
+    }
+    conflicting_writer->close();
+    map::tick_players(state, *mailbox);
+    require(!state.find(row.id), "failed save allows clean session release");
+    std::cout << "PASS: explicit logout drains queued movement, waits for save result, refuses stale owner and reports conflict.\n";
     auto absent = row;
     absent.map = 4243;
     LocalPlayerEntry missing(mailbox, absent);

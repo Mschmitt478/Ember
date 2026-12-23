@@ -264,8 +264,43 @@ void handle_local_motion(ClientContext& ctx) {
 	poll_local_motion(ctx);
 }
 
+void poll_local_logout(ClientContext& ctx) {
+	auto& state = std::get<Context>(ctx.state_ctx);
+	if(!state.local_entry || !state.local_entry->bound_to(ctx.local_world->acquire())) {
+		ctx.state_update(ClientState::cs_session_closed);
+		return;
+	}
+	using Logout = LocalPlayerEntry::Logout;
+	switch(state.local_entry->poll_logout(ctx.local_world->acquire_writer())) {
+		case Logout::pending:
+			ctx.start_timer(std::chrono::milliseconds(50));
+			return;
+		case Logout::failed:
+			LOG_ERROR(ctx.logger, "Local position checkpoint failed for character {}", state.character_id);
+			ctx.state_update(ClientState::cs_session_closed);
+			return;
+		case Logout::saved:
+			break;
+	}
+	const auto position = state.local_entry->acknowledged_position();
+	LOG_INFO(ctx.logger, "Local logout checkpoint complete for character {} at ({}, {}, {})",
+	         state.character_id, position.x, position.y, position.z);
+	ConnectionCork cork(ctx.connection());
+	protocol::smsg_logout_response response;
+	response->result = protocol::LogoutResult::success;
+	response->speed = protocol::LogoutSpeed::instant;
+	ctx.send(response);
+	protocol::smsg_logout_complete complete;
+	ctx.send(complete);
+	ctx.state_update(ClientState::cs_character_list);
+}
+
 void poll_local_entry(ClientContext& ctx) {
 	auto& state = std::get<Context>(ctx.state_ctx);
+	if(ctx.local_world && state.state == State::saving_position) {
+		poll_local_logout(ctx);
+		return;
+	}
 	if(ctx.local_world && state.state == State::entered) {
 		state.movement_timer = false;
 		poll_local_motion(ctx);
@@ -639,15 +674,14 @@ void handle_local_logout(ClientContext& ctx) {
 	if(auto result = protocol::deserialise(packet, ctx.stream()); !result) {
 		return ctx.stream_err(result);
 	}
-	ConnectionCork cork(ctx.connection());
-	protocol::smsg_logout_response response;
-	response->result = protocol::LogoutResult::success;
-	response->speed = protocol::LogoutSpeed::instant;
-	ctx.send(response);
-	protocol::smsg_logout_complete complete;
-	ctx.send(complete);
-	// No persistence yet; exit releases the lease and the map reaps it.
-	ctx.state_update(ClientState::cs_character_list);
+	auto& state = std::get<Context>(ctx.state_ctx);
+	if(!state.local_entry) {
+		ctx.state_update(ClientState::cs_session_closed);
+		return;
+	}
+	state.state = State::saving_position;
+	state.local_entry->begin_logout();
+	poll_local_logout(ctx);
 }
 
 void handle_logout_request(ClientContext& ctx) {
