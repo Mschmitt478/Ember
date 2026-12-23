@@ -15,7 +15,7 @@
 #include "ClientLogHelper.h"
 #include "ConnectionDefines.h"
 #include "Forwards.h"
-#include <world/LocalWorldBridge.h>
+#include "../world/LocalWorldBridge.h"
 #include <protocol/Concepts.h>
 #include <protocol/StreamResult.h>
 #include <ratelimit/RateLimit.h>

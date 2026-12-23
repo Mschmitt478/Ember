@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include <world/MapPlayerHandoff.h>
+#include "../../world/MapPlayerHandoff.h"
 #include <shared/database/objects/Character.h>
 #include <protocol/server/PlayerSpawn.h>
 #include <chrono>
