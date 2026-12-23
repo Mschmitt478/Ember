@@ -24,7 +24,8 @@ import db_smoke as db
 from character_smoke import HEADER, DB_HOST, DB_USER, empty_table, check_cleanup
 from dbc_preflight import REPO, required_tables
 from fusion_smoke import INSTALL, DONE, read_template
-from stack_smoke import ORDER, make_profiles, make_combined_profile, write_config, synthetic_category
+from stack_smoke import make_profiles, make_combined_profile, write_config, synthetic_category
+from solo_relay import PORTS, SoloRelay, relay_inside
 
 INSIDE = "/usr/src/ember/scripts/lab/solo_playtest.py"
 USERNAME = "EMBERLAB"
@@ -35,7 +36,6 @@ START_MAP = 0
 START_ZONE = 12
 # The stock Ember prototype's existing Elwynn starting location.
 START = (-8949.9501953125, -132.4929962158203, 83.53119659423828, 0.0)
-PORTS = (3724, 8085)
 READY = "PASS: solo host-ready Fusion"
 CLIENT_INPUT = Path("/local-input")
 
@@ -216,8 +216,7 @@ def build_profile(work, data, password):
         path = Path(cfg[name]["config"])
         service = read_template(path)
         if name in ("login", "realm"):
-            # Container-only interfaces. Host publishes exactly two loopback ports.
-            service["network"]["interface"] = "0.0.0.0"
+            service["network"]["interface"] = "127.0.0.1"
         else:
             service["world"]["map_id"] = str(START_MAP)
         write_config(path, service)
@@ -225,11 +224,8 @@ def build_profile(work, data, password):
 
 
 def inside(kind):
-    # This process is launched only in the dedicated internal bridge or
-    # loopback test namespace. Never start if an outbound IPv4 route exists.
-    routes = Path("/proc/net/route").read_text().splitlines()[1:]
-    if any(line.split()[1] == "00000000" for line in routes if len(line.split()) >= 2):
-        raise db.SmokeError("Refusing solo Fusion with a default route")
+    if {name for _, name in socket.if_nameindex()} != {"lo"}:
+        raise db.SmokeError("Refusing solo Fusion outside its no-network namespace")
     password = sys.stdin.readline(64).strip()
     if not re.fullmatch(r"[0-9a-f]{48}", password):
         raise db.SmokeError("Missing disposable DB connection input")
@@ -289,25 +285,25 @@ def inside(kind):
             print(log.read_text(encoding="utf-8", errors="replace"), flush=True)
 
 
-def verify_ports(engine, database):
+def verify_isolation(engine, database):
     raw = db.checked(db.run(engine, "inspect", "--format", "{{json .HostConfig.PortBindings}}", database),
                      "inspect disposable port bindings")
-    binding = json.loads(raw)
-    expected = {f"{port}/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(port)}] for port in PORTS}
-    if binding != expected:
-        raise db.SmokeError("Refusing non-loopback or unexpected published ports")
+    if json.loads(raw):
+        raise db.SmokeError("Refusing any container-published ports")
+    mode = db.checked(db.run(engine, "inspect", "--format", "{{.HostConfig.NetworkMode}}", database),
+                      "verify no-network namespace")
+    if mode.strip() != "none":
+        raise db.SmokeError("Refusing a Docker network for solo Fusion")
 
 
 def operator(engine, image, mysql, kind, source=None):
     key = uuid.uuid4().hex
-    network = "ember-solo-net-" + key
     database = "ember-solo-db-" + key
     service = "ember-solo-fusion-" + key
     db_password = secrets.token_hex(24)
     root_password = secrets.token_hex(24)
     game_password = secrets.token_hex(6).upper()
     salt = verifier = ""
-    created_network = False
     process = None
     with tempfile.TemporaryDirectory(prefix="ember-solo-host-") as directory:
         work = Path(directory)
@@ -331,21 +327,13 @@ def operator(engine, image, mysql, kind, source=None):
             if generated.returncode:
                 raise db.SmokeError("Upstream credential generator failed")
             salt, verifier = parse_srpgen(generated.stdout)
-            db.checked(db.run(engine, "network", "create", "--internal", "--driver", "bridge", network),
-                       "create dedicated internal network")
-            created_network = True
-            internal = db.checked(db.run(engine, "network", "inspect", "--format", "{{.Internal}}", network),
-                                  "verify internal network")
-            if internal.strip().lower() != "true":
-                raise db.SmokeError("Refusing network with external connectivity")
-            publish = [part for port in PORTS for part in ("--publish", f"127.0.0.1:{port}:{port}")]
-            db.checked(db.run(engine, "run", "--detach", "--name", database, "--network", network,
-                              *publish, "--tmpfs", "/var/lib/mysql:rw,exec,size=1g",
+            db.checked(db.run(engine, "run", "--detach", "--name", database, "--network", "none",
+                              "--tmpfs", "/var/lib/mysql:rw,exec,size=1g",
                               "--env", "MYSQL_ROOT_PASSWORD", mysql,
                               "--bind-address=127.0.0.1", "--mysqlx=OFF",
                               env={**os.environ, "MYSQL_ROOT_PASSWORD": root_password}, timeout=45),
                        "start disposable solo database")
-            verify_ports(engine, database)
+            verify_isolation(engine, database)
             db.wait_ready(engine, database, 120)
             db.checked(db.sql(engine, database, "CREATE DATABASE ember_login;"), "create disposable DB")
             schema = (REPO / "sql/mysql/login/schema.sql").read_text(encoding="utf-8")
@@ -384,22 +372,21 @@ def operator(engine, image, mysql, kind, source=None):
                 if time.monotonic() >= deadline:
                     raise db.SmokeError("Solo server did not reach readiness")
                 time.sleep(0.2)
-            for port in PORTS:
-                with socket.create_connection(("127.0.0.1", port), timeout=3):
-                    pass
-            print("PASS: host loopback reached the real solo login and realm listeners.", flush=True)
-            if kind == "synthetic":
-                print("PASS: disposable starter roster and host endpoints verified; no stock client login.", flush=True)
-            else:
-                print(f"Local account: {USERNAME}\nTemporary password: {game_password}\n"
-                      f"Realm: Ember | character: {CHARACTER}\n"
-                      "In your offline 5875 client's realmlist.wtf use: set realmlist 127.0.0.1\n"
-                      "Leave this terminal running while testing. Ctrl-C stops and deletes this disposable realm.",
-                      flush=True)
-                try:
-                    process.wait()
-                except KeyboardInterrupt:
-                    pass
+            with SoloRelay(engine, service) as relay:
+                relay.verify()
+                print("PASS: host loopback reached real isolated login/realm listeners and received the normal initial realm challenge.", flush=True)
+                if kind == "synthetic":
+                    print("PASS: disposable starter roster and host endpoints verified; no stock client login.", flush=True)
+                else:
+                    print(f"Local account: {USERNAME}\nTemporary password: {game_password}\n"
+                          f"Realm: Ember | character: {CHARACTER}\n"
+                          "In your offline 5875 client's realmlist.wtf use: set realmlist 127.0.0.1\n"
+                          "Leave this terminal running while testing. Ctrl-C stops and deletes this disposable realm.",
+                          flush=True)
+                    try:
+                        process.wait()
+                    except KeyboardInterrupt:
+                        pass
             if process.poll() is None:
                 db.checked(db.run(engine, "stop", "--time", "20", service, timeout=30), "stop solo Fusion")
             code = process.wait(timeout=30)
@@ -425,11 +412,7 @@ def operator(engine, image, mysql, kind, source=None):
             try:
                 check_cleanup(engine, service)
             finally:
-                try:
-                    check_cleanup(engine, database)
-                finally:
-                    if created_network:
-                        db.checked(db.run(engine, "network", "rm", network), "remove disposable solo network")
+                check_cleanup(engine, database)
 
 
 def main():
@@ -437,12 +420,16 @@ def main():
     parser.add_argument("--engine", choices=("docker", "podman"), default="docker")
     parser.add_argument("--image", default="ember-lab-fusion:local")
     parser.add_argument("--inside", choices=("dbc", "mpq", "synthetic"), help=argparse.SUPPRESS)
+    parser.add_argument("--relay", choices=PORTS, type=int, help=argparse.SUPPRESS)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dbc-dir", type=Path, help="already extracted, local 5875 client DBC directory")
     mode.add_argument("--client-data", type=Path, help="locally owned stock 5875 Data directory")
     mode.add_argument("--synthetic-check", action="store_true", help="isolated CI/bootstrap check with no client")
     args = parser.parse_args()
     try:
+        if args.relay:
+            relay_inside(args.relay)
+            return 0
         if args.inside:
             inside(args.inside)
             return 0

@@ -13,6 +13,7 @@ on:
       - 'scripts/lab/test_character_smoke.py'
       - 'scripts/lab/stack_smoke.py'
       - 'scripts/lab/solo_playtest.py'
+      - 'scripts/lab/solo_relay.py'
       - 'scripts/lab/test_solo_playtest.py'
       - 'scripts/lab/test_stack_smoke.py'
       - 'src/realm/**'

@@ -471,9 +471,12 @@ extractor cannot read an archive, provide the extracted 5875 tables with
 `--dbc-dir /path/to/extracted/DBFilesClient` instead. No game assets leave
 the local computer. Temporary files and database are removed on exit.
 
-A dedicated internal container network with no default route and only
-127.0.0.1 host ports 3724 and 8085 is required. Spark and MySQL remain
-loopback within the shared container namespace. No STUN, router forwarding,
+A dedicated no-network container namespace has only its loopback interface
+and no published container ports. The owner-run launcher binds exactly
+127.0.0.1:3724 and 127.0.0.1:8085 on the host and relays ordinary binary
+streams to the two fixed Fusion listeners using the existing local engine.
+Spark and MySQL remain loopback within the shared container namespace.
+This local relay does not implement authentication or modify network packets. No STUN, router forwarding,
 external ports, database persistence or deployment to the retro LAN.
 The disposable DB service identity is read-only. The current schema has no login-history table and the corresponding unused DAO method is not invoked.
 The launcher refuses other bindings and missing/mismatched data.
