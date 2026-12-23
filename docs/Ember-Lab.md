@@ -475,7 +475,7 @@ A dedicated internal container network with no default route and only
 127.0.0.1 host ports 3724 and 8085 is required. Spark and MySQL remain
 loopback within the shared container namespace. No STUN, router forwarding,
 external ports, database persistence or deployment to the retro LAN.
-The disposable DB identity grants only reads and login-history insertion.
+The disposable DB service identity is read-only. The current schema has no login-history table and the corresponding unused DAO method is not invoked.
 The launcher refuses other bindings and missing/mismatched data.
 
 Once the launcher prints host readiness, leave that terminal open, use the

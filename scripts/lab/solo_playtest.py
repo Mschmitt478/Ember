@@ -354,11 +354,12 @@ def operator(engine, image, mysql, kind, source=None):
                 raise db.SmokeError("Could not create the generated local account/character")
             sql = (
                 f"CREATE USER '{DB_USER}'@'{DB_HOST}' IDENTIFIED BY '{db_password}'; "
-                f"GRANT SELECT ON ember_login.* TO '{DB_USER}'@'{DB_HOST}'; "
-                f"GRANT INSERT ON ember_login.login_history TO '{DB_USER}'@'{DB_HOST}';"
+                f"GRANT SELECT ON ember_login.* TO '{DB_USER}'@'{DB_HOST}';"
             )
-            if db.sql(engine, database, sql).returncode:
-                raise db.SmokeError("Could not provision disposable service database user")
+            provision = db.sql(engine, database, sql)
+            if provision.returncode:
+                detail = provision.stderr.replace(db_password, "<redacted>").strip()
+                raise db.SmokeError("Could not provision disposable service database user: " + detail)
             result = db.sql(engine, database,
                 f"SELECT u.username,LENGTH(u.s),c.name,c.map,c.level FROM users u JOIN characters c "
                 f"ON u.id=c.account_id WHERE u.id={ACCOUNT_ID} AND c.id={CHARACTER_ID};", "ember_login")
