@@ -89,6 +89,9 @@ void Service::stop() {
 		auto ctx = context.get();
 		if(ctx->spark) {
 			ctx->spark->shutdown();
+			if(ctx->nsd_service) {
+				ctx->spark->deregister_handler(*ctx->nsd_service);
+			}
 		}
 
 		if(ctx->server) {

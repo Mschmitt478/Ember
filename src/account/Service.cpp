@@ -107,8 +107,18 @@ void Service::stop() {
 
 	boost::asio::post(ioc, [&] {
 		auto ctx = context.get();
-		ctx->thread_pool->shutdown();
-		ctx->conn_pool->get().close();
+		if(ctx->spark) {
+			ctx->spark->shutdown();
+			if(ctx->account_service) {
+				ctx->spark->deregister_handler(*ctx->account_service);
+			}
+		}
+		if(ctx->thread_pool) {
+			ctx->thread_pool->shutdown();
+		}
+		if(ctx->conn_pool) {
+			ctx->conn_pool->get().close();
+		}
 	});
 }
 

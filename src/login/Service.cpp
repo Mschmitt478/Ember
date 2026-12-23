@@ -382,8 +382,12 @@ void Service::stop() {
 		ctx->thread_pool->shutdown();
 		ctx->server->shutdown();
 		ctx->metrics_poll->shutdown();
-		ctx->monitor->shutdown();
+		if(ctx->monitor) {
+			ctx->monitor->shutdown();
+		}
 		ctx->rpc->shutdown();
+		ctx->rpc->deregister_handler(*ctx->rpc_realm);
+		ctx->rpc->deregister_handler(*ctx->rpc_account);
 	});
 }
 

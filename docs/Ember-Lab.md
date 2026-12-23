@@ -213,3 +213,38 @@ authentication, client files, database schema or production deployment
 changes. Rollback to `7683bc3a02f2b7965bcd7bf97f5c9797410114c2`. The next
 independent step can persist only the captured synthetic departure snapshot
 in a disposable fixture while keeping real admission separate.
+
+### First playable-slice prerequisite: start the complete service stack
+
+The current priority is an original 5875 client showing one pre-created
+character in a starter area and accepting basic walking. The earlier
+movement probe does not establish this. Source inspection shows the realm
+WorldEnter state emits a temporary hard-coded object and location, the
+World RPC enter handler is still a stub, and World packet routing is empty.
+Before connecting ordinary world initialization, establish real integrated
+startup and the existing realm-status path.
+
+The asset-free `--stack` smoke provisions a fresh read-only login database,
+generates the DBC record layouts used by all six services, and provides the
+synthetic map plus the category/region already seeded by Ember. It launches
+six instances of the same Fusion binary in dependency order, with each
+service's existing Spark port. It does not alter authentication, admission
+rules, integrity settings, crypto, or client packets. Only loopback is
+available and no host ports are forwarded; STUN and router forwarding are
+disabled. The login daemon must receive a live realm-status update at the
+advertised address; two sequential cold boots must cleanly stop in reverse
+dependency order. No client is logged in and no realm game state is claimed.
+
+```sh
+tag=ember-lab-fusion:$(git rev-parse --short HEAD)
+docker build --target builder --build-arg build_type=Debug -t "$tag" . &&
+  python3 scripts/lab/character_smoke.py --image "$tag" --stack
+```
+
+Use modern Linux with Docker and Python 3; only initial build/image pulls
+need internet. The profiles use fake data, one scoped temporary read-only
+DB account, and are removed after each run. Existing standalone and
+Fusion tests remain required. Roll back to
+`8078d983b358f144cd224e57499fd2223fcd7716` if new startup fails; there is
+no migration. A successful smoke is only a prerequisite to client login,
+world entry and movement, not proof they work.

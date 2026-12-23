@@ -11,6 +11,11 @@ on:
       - 'scripts/lab/character_list_fixture.sql'
       - 'src/tools/CMakeLists.txt'
       - 'scripts/lab/test_character_smoke.py'
+      - 'scripts/lab/stack_smoke.py'
+      - 'scripts/lab/test_stack_smoke.py'
+      - 'src/realm/**'
+      - 'src/login/**'
+      - 'src/account/**'
       - 'scripts/lab/db_smoke.py'
       - 'scripts/lab/dbc_preflight.py'
       - 'src/world/**'
@@ -54,3 +59,5 @@ jobs:
         run: python3 scripts/lab/character_smoke.py --enumerate
       - name: Tick the real world loop and reject an absent map
         run: python3 scripts/lab/world_smoke.py
+      - name: Boot all six services and verify live realm advertisement
+        run: python3 scripts/lab/character_smoke.py --stack

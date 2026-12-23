@@ -87,6 +87,7 @@ int Service::run(const boost::program_options::variables_map& args) {
 	// temp bits again
 	boost::asio::post(ioc, [&] {
 		ctx->spark->shutdown();
+		ctx->spark->deregister_handler(*ctx->world_rpc_service);
 	});
 	thread.join();
 	SLOG_INFO(logger, "{} terminated", app_name);
