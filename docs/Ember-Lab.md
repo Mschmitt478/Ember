@@ -659,3 +659,24 @@ moves to a different entity and shuts down. The separate CTest probe
 checks cross-map exclusion, stable ordering, capacity and stale ownership.
 Next: an opt-in declarative synthetic scenario loader before any gameplay
 interaction; no original client or asset-dependent testing.
+
+### M3: declarative static scenario seed (opt-in)
+
+The local World Service can load a versioned static synthetic scene before
+its mailbox or listener is published. Example: `scripts/lab/scenarios/map-4242.seed`.
+The file is plain text, with header `ember-scenario 1`, then one
+`object|actor <entity-id> <served-map-id> <x> <y> <z>` row per entity.
+Blank lines and whole-line `#` comments are allowed. No imports, scripts,
+client data or metadata references. It uses a bounded 16 KiB regular file
+and 128-entity registry. Bad values, duplicate IDs, unavailable maps,
+unknown kinds/directives, malformed or oversized files reject the entire
+seed before publication. Empty seed path defaults to the original empty map.
+
+In an isolated test profile, enable Fusion's existing `[lab] local_world = true`
+and supply `scenario_file = /absolute/path/to/map-4242.seed` under the
+World Service `[world]` config for served synthetic map 4242. A seed
+is refused without the local-world opt-in. Remove `scenario_file` and
+restart to restore empty-world behavior. The standalone fixture covers
+the format/capacity failure cases; the real World Service smoke uses the
+checked-in synthetic scene, verifies its entities are present, then separately
+verifies duplicate-seed startup and non-opt-in startup are refused.

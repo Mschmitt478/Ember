@@ -142,6 +142,8 @@ def run_inside(reject, local_bridge=False):
                     raise SmokeError("Unknown map unexpectedly reached world readiness.")
                 if not reject and STOPPED not in trace:
                     raise SmokeError("World service did not report a normal shutdown.")
+                if "Local static scenario loaded" in trace:
+                    raise SmokeError("Default world unexpectedly loaded a scenario seed.")
                 if local_bridge != ("Local world bridge published" in trace):
                     raise SmokeError("Fusion local bridge opt-in did not match actual service behavior.")
             finally:
@@ -158,8 +160,19 @@ def run_bridge_inside():
         work = Path(directory)
         data = make_dbcs(work)
         make_world_profile(INSTALL, work, data, MAP_ID)
-        subprocess.run([str(INSTALL / "tools" / "ember-lab-local-world"), str(work / "world.conf")],
-                       cwd=work, timeout=15, check=True)
+        seed = work / "scenario.seed"
+        seed.write_text((REPO / "scripts/lab/scenarios/map-4242.seed").read_text(encoding="ascii"), encoding="ascii")
+        world_cfg = work / "world.conf"
+        profile = read_template(world_cfg)
+        profile["world"]["scenario_file"] = str(seed)
+        with world_cfg.open("w", encoding="utf-8") as output:
+            profile.write(output)
+        probe = str(INSTALL / "tools" / "ember-lab-local-world")
+        subprocess.run([probe, str(world_cfg)], cwd=work, timeout=15, check=True)
+        subprocess.run([probe, str(world_cfg), "--reject-without-opt-in"], cwd=work, timeout=10, check=True)
+        seed.write_text("ember-scenario 1\nobject 8100 4242 12 34 56\n"
+                        "actor 8100 4242 12 34 57\n", encoding="ascii")
+        subprocess.run([probe, str(world_cfg), "--reject-scenario"], cwd=work, timeout=10, check=True)
 
 
 def main():

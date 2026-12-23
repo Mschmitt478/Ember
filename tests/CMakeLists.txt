@@ -141,3 +141,8 @@ target_include_directories(world_entity_probe PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(world_entity_probe PRIVATE Threads::Threads)
 add_test(NAME WorldEntityObservation COMMAND world_entity_probe)
 install(TARGETS world_entity_probe RUNTIME DESTINATION ${CMAKE_INSTALL_PREFIX}/tools)
+
+add_executable(scenario_seed_probe ${CMAKE_SOURCE_DIR}/scripts/lab/scenario_seed_probe.cpp)
+target_include_directories(scenario_seed_probe PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME WorldScenarioSeed COMMAND scenario_seed_probe)
+install(TARGETS scenario_seed_probe RUNTIME DESTINATION ${CMAKE_INSTALL_PREFIX}/tools)

@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MPL-2.0
+# Synthetic map fixture only. IDs and positions are original test values.
+ember-scenario 1
+object 8100 4242 12.5 -34.25 56.75
+actor 8101 4242 12.5 -34.25 57.75

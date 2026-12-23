@@ -15,6 +15,7 @@
 #include <future>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <fstream>
 #include <iostream>
@@ -93,6 +94,21 @@ bool exercise(ember::world::Service& world, const boost::program_options::variab
        !expect(mailbox->move_scoped(4242, 9201, end, session), Result::moved)) {
         return false;
     }
+    // A previously configured declarative seed is part of the live map
+    // before the bridge publishes. At the current end location it remains
+    // observable with a wider radius; the next placements are independent.
+    const WorldEntity seeded_object{8100,4242,{start.x,start.y,start.z},EntityKind::object};
+    const WorldEntity seeded_actor{8101,4242,{start.x,start.y,start.z+1},EntityKind::actor};
+    auto seeded = mailbox->observe_entities(9201,8,session);
+    if(seeded.wait_for(2s) != std::future_status::ready) { return false; }
+    const auto seed_view = seeded.get();
+    if(seed_view.status != Result::observed || !seed_view.observation ||
+       seed_view.observation->entities != std::vector{seeded_object,seeded_actor} ||
+       !expect(mailbox->retire_entity(seeded_object.id), Result::entity_retired) ||
+       !expect(mailbox->retire_entity(seeded_actor.id), Result::entity_retired)) {
+        return false;
+    }
+    std::cout << "PASS: real World Service loaded the two declarative synthetic seed entities before publication. No client.\n";
     const WorldEntity marker{8001,4242,{end.x,end.y,end.z},EntityKind::object};
     const WorldEntity actor{8002,4242,{end.x+1,end.y,end.z},EntityKind::actor};
     const WorldEntity far{8003,4242,{end.x+30,end.y,end.z},EntityKind::object};
@@ -141,7 +157,7 @@ bool exercise(ember::world::Service& world, const boost::program_options::variab
 }
 
 int main(int argc, char** argv) try {
-    if(argc != 2) {
+    if(argc != 2 && argc != 3) {
         std::cerr << "Usage: ember-lab-local-world <disposable world config>\n";
         return EXIT_FAILURE;
     }
@@ -159,6 +175,20 @@ int main(int argc, char** argv) try {
     ember::log::Logger logger;
     auto registry = ember::commands::create("lab");
     ember::world::Service world(logger, *registry);
+    if(argc == 3) {
+        const std::string_view mode = argv[2];
+        auto bridge = std::make_shared<LocalWorldBridge>();
+        if(mode == "--reject-scenario") {
+            world.set_local_world_bridge(bridge);
+        } else if(mode != "--reject-without-opt-in") {
+            return EXIT_FAILURE;
+        }
+        if(world.run(args) != EXIT_FAILURE || bridge->acquire()) { return EXIT_FAILURE; }
+        std::cout << (mode == "--reject-scenario" ?
+            "PASS: duplicate declarative seed rejected before map publication.\n" :
+            "PASS: scenario seed refused outside local-world opt-in.\n");
+        return EXIT_SUCCESS;
+    }
     return exercise(world, args) ? EXIT_SUCCESS : EXIT_FAILURE;
 } catch(const std::exception& e) {
     std::cerr << "Local world service smoke failed: " << e.what() << '\n';
