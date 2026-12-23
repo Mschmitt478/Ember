@@ -176,3 +176,40 @@ The fixture does not use terrain or game files; the map list is synthetic.
 The existing services and RPC handlers are unchanged. No login, client
 world entry, actual cross-process world-service admission, movement, or
 position persistence is established. Rollback: `d11c91ef919300f7bf75a2e831b1ad422c2fca69`; no migration.
+
+### Replay same-map movement and departure snapshots (M2 building block)
+
+The current World RPC entry and leave handlers are still stubs; no eligible
+network-connected admission path was verified. This independent compatibility
+slice leaves that boundary unchanged and adds ordinary internal movement and
+departure behavior to the map-owned runtime. The FIFO now processes a
+same-map position update from a trusted internal caller, or returns a typed
+rejection. A departure copies the last state on the map thread and removes
+the owner before returning that snapshot to the producer. This is an
+in-memory handoff for a future save, not collision, client input validation,
+a database write, or a claim that reconnect persistence works.
+
+Quick test on modern Linux with C++20 and no data or network:
+
+```sh
+c++ -std=c++20 -pthread -Wall -Wextra -Werror -pedantic -Isrc \
+  scripts/lab/world_movement_probe.cpp -o /tmp/ember-world-movement &&
+  /tmp/ember-world-movement
+```
+
+Expect the original spawn to move, rejected operations not to alter state,
+the final queued move to be captured before departure, a separate owner's
+state to survive, and re-entry to restore the snapshot. Closed mailbox
+requests must not mutate the player. The new `WorldPlayerMovement` CTest
+uses this same probe in the full build; prior probes remain enabled.
+
+The existing disposable MySQL/character roster smoke now additionally
+exercises the production map runner with the retrieved coordinates, a valid
+position update, rejected wrong-map/non-finite updates, a departure and
+in-memory re-entry. Replay the earlier Docker command with `--enumerate`;
+expect two identical final positions and two successful departure/re-entry
+lines. The probe still runs separately from the world service. No protocol,
+authentication, client files, database schema or production deployment
+changes. Rollback to `7683bc3a02f2b7965bcd7bf97f5c9797410114c2`. The next
+independent step can persist only the captured synthetic departure snapshot
+in a disposable fixture while keeping real admission separate.

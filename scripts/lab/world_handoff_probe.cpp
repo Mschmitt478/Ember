@@ -28,9 +28,9 @@ void require(bool condition, std::string_view message) {
 	}
 }
 
-void expect(std::future<Result>&& reply, Result expected, std::string_view message) {
+void expect(std::future<PlayerHandoff::Reply>&& reply, Result expected, std::string_view message) {
 	require(reply.wait_for(3s) == std::future_status::ready, "timed out waiting for map result");
-	require(reply.get() == expected, message);
+	require(reply.get().status == expected, message);
 }
 }
 

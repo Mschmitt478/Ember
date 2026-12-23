@@ -236,8 +236,8 @@ def main():
     except (db.SmokeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         print(f"Character smoke FAILED: {exc}", file=sys.stderr)
         return 1
-    print("PASS: both isolated Fusion boots returned the seeded character, replayed its spawn in a map runner, and shut down. "
-          "No client login or live world-service entry was tested." if args.enumerate else PASS)
+    print("PASS: both isolated Fusion boots returned the seeded character, replayed its spawn, movement and in-memory departure/re-entry in a map runner, and shut down. "
+          "No client login, live world-service entry or saved database position was tested." if args.enumerate else PASS)
     return 0
 
 

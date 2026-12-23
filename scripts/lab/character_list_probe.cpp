@@ -114,8 +114,8 @@ bool replay_arrival(ember::log::Logger& logger, const Arrival& arrival) {
 		std::stop_callback on_stop(token, [&] { stop.store(true, std::memory_order_relaxed); });
 		ember::map::run(logger, stop, players, handoff);
 	});
-	const auto expect = [](std::future<Result> reply, Result result) {
-		return reply.wait_for(2s) == std::future_status::ready && reply.get() == result;
+	const auto expect = [](std::future<PlayerHandoff::Reply> reply, Result result) {
+		return reply.wait_for(2s) == std::future_status::ready && reply.get().status == result;
 	};
 
 	const auto bad_position = SpawnPosition{std::numeric_limits<float>::quiet_NaN(), 0, 0, 0};
@@ -125,19 +125,62 @@ bool replay_arrival(ember::log::Logger& logger, const Arrival& arrival) {
 		expect(handoff.enter(arrival.map_id, arrival.id + 1, bad_position), Result::invalid_position) &&
 		expect(handoff.enter(arrival.map_id + 1, arrival.id + 2, arrival.position), Result::unknown_map);
 
-	runner.request_stop();
-	runner.join();
-	// Only after the owning thread stops may the fixture inspect its state.
-	const auto player = players.find(arrival.id);
-	if(!accepted || !player || player->map_id != arrival.map_id ||
-	   player->position != arrival.position || player->updates == 0 || players.size() != 1) {
+	// The first leave snapshots the exact original location on the owning
+	// thread. Re-enter, update the same map, and capture the final state.
+	auto first_leave = handoff.leave(arrival.id);
+	if(first_leave.wait_for(2s) != std::future_status::ready) {
+		std::cerr << "Timed out waiting for initial departure.\n";
+		return false;
+	}
+	const auto initial = first_leave.get();
+	if(!accepted || initial.status != Result::detached || !initial.departure ||
+	   initial.departure->map_id != arrival.map_id ||
+	   initial.departure->position != arrival.position || initial.departure->updates == 0) {
 		std::cerr << "Spawn handoff or map-state verification failed.\n";
 		return false;
 	}
-	std::cout << "Map runner owns character " << arrival.id << " on map " << player->map_id
-	          << " at (" << player->position.x << ", " << player->position.y << ", "
-	          << player->position.z << "), orientation " << player->position.orientation << ".\n"
+	std::cout << "Map runner owns character " << arrival.id << " on map " << initial.departure->map_id
+	          << " at (" << initial.departure->position.x << ", " << initial.departure->position.y << ", "
+	          << initial.departure->position.z << "), orientation " << initial.departure->position.orientation << ".\n"
 	          << "PASS: DB-backed spawn reached the real map runner; duplicate and invalid arrivals refused.\n";
+
+	constexpr SpawnPosition destination{15.5f, -30.25f, 56.75f, 2.0f};
+	if(!expect(handoff.enter(arrival.map_id, arrival.id, initial.departure->position), Result::attached) ||
+	   !expect(handoff.move(arrival.map_id, arrival.id, destination), Result::moved) ||
+	   !expect(handoff.move(arrival.map_id + 1, arrival.id, {}), Result::wrong_map) ||
+	   !expect(handoff.move(arrival.map_id, arrival.id, bad_position), Result::invalid_position)) {
+		std::cerr << "Position update or rejection failed.\n";
+		return false;
+	}
+	auto leave = handoff.leave(arrival.id);
+	if(leave.wait_for(2s) != std::future_status::ready) {
+		std::cerr << "Timed out waiting for departure snapshot.\n";
+		return false;
+	}
+	const auto departed = leave.get();
+	if(departed.status != Result::detached || !departed.departure ||
+	   departed.departure->map_id != arrival.map_id || departed.departure->position != destination ||
+	   !expect(handoff.move(arrival.map_id, arrival.id, {}), Result::not_owned) ||
+	   !expect(handoff.leave(arrival.id), Result::not_owned)) {
+		std::cerr << "Departure did not preserve the final position and release ownership.\n";
+		return false;
+	}
+	if(!expect(handoff.enter(departed.departure->map_id, arrival.id, departed.departure->position),
+	           Result::attached)) {
+		std::cerr << "Re-entry from the in-memory departure snapshot failed.\n";
+		return false;
+	}
+	runner.request_stop();
+	runner.join();
+	const auto player = players.find(arrival.id);
+	if(!player || player->map_id != arrival.map_id || player->position != destination ||
+	   player->updates == 0 || players.size() != 1) {
+		std::cerr << "Re-entry did not restore the captured position.\n";
+		return false;
+	}
+	std::cout << "Map runner moved character " << arrival.id << " to (" << player->position.x << ", "
+	          << player->position.y << ", " << player->position.z << "), orientation " << player->position.orientation << ".\n"
+	          << "PASS: departure released ownership and re-entry used the captured position; no database save.\n";
 	return true;
 }
 }

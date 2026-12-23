@@ -67,6 +67,12 @@ target_link_libraries(world_handoff_probe PRIVATE Threads::Threads)
 add_test(NAME WorldPlayerHandoff COMMAND world_handoff_probe)
 set_tests_properties(WorldPlayerHandoff PROPERTIES TIMEOUT 15)
 install(TARGETS world_handoff_probe RUNTIME DESTINATION ${CMAKE_INSTALL_PREFIX}/tools)
+add_executable(world_movement_probe ${CMAKE_SOURCE_DIR}/scripts/lab/world_movement_probe.cpp)
+target_include_directories(world_movement_probe PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(world_movement_probe PRIVATE Threads::Threads)
+add_test(NAME WorldPlayerMovement COMMAND world_movement_probe)
+set_tests_properties(WorldPlayerMovement PROPERTIES TIMEOUT 15)
+install(TARGETS world_movement_probe RUNTIME DESTINATION ${CMAKE_INSTALL_PREFIX}/tools)
 
 add_custom_command(TARGET ${EXECUTABLE_NAME} PRE_BUILD
                    COMMAND ${CMAKE_COMMAND} -E copy_directory

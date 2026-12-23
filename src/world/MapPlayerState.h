@@ -28,6 +28,7 @@ struct SpawnPosition {
 class PlayerState {
 public:
 	enum class AttachResult { attached, unknown_map, invalid_character, already_owned, invalid_position };
+	enum class MoveResult { moved, not_owned, wrong_map, invalid_position };
 
 	struct Player {
 		std::int32_t map_id;
@@ -46,12 +47,29 @@ public:
 		if(character_id == 0) {
 			return AttachResult::invalid_character;
 		}
-		if(!std::isfinite(position.x) || !std::isfinite(position.y) ||
-		   !std::isfinite(position.z) || !std::isfinite(position.orientation)) {
+		if(!finite_position(position)) {
 			return AttachResult::invalid_position;
 		}
 		const auto inserted = players_.try_emplace(character_id, Player{map_id, 0, position}).second;
 		return inserted ? AttachResult::attached : AttachResult::already_owned;
+	}
+
+	// Apply a position supplied by a trusted internal caller. This does not
+	// implement client movement, speed limits, collision or map transfers.
+	[[nodiscard]] MoveResult move(std::int32_t map_id, std::uint64_t character_id,
+	                              SpawnPosition position) {
+		const auto it = players_.find(character_id);
+		if(it == players_.end()) {
+			return MoveResult::not_owned;
+		}
+		if(it->second.map_id != map_id) {
+			return MoveResult::wrong_map;
+		}
+		if(!finite_position(position)) {
+			return MoveResult::invalid_position;
+		}
+		it->second.position = position;
+		return MoveResult::moved;
 	}
 
 	[[nodiscard]] bool detach(std::uint64_t character_id) {
@@ -74,6 +92,11 @@ public:
 	}
 
 private:
+	static bool finite_position(SpawnPosition position) {
+		return std::isfinite(position.x) && std::isfinite(position.y) &&
+		       std::isfinite(position.z) && std::isfinite(position.orientation);
+	}
+
 	std::unordered_set<std::int32_t> maps_;
 	std::unordered_map<std::uint64_t, Player> players_;
 };

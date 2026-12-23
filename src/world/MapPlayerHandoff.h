@@ -26,18 +26,30 @@ class PlayerHandoff {
 public:
 	enum class Result {
 		attached, unknown_map, invalid_character, already_owned,
-		detached, not_owned, queue_full, stopped, invalid_position
+		detached, not_owned, queue_full, stopped, invalid_position, moved, wrong_map
+	};
+
+	struct Reply {
+		Result status;
+		// A detached owner's last state, copied on the map thread. It is not
+		// a database save or a guarantee that a later save succeeded.
+		std::optional<PlayerState::Player> departure = std::nullopt;
 	};
 
 	explicit PlayerHandoff(std::size_t capacity = 32) : capacity_(capacity) {}
 
-	[[nodiscard]] std::future<Result> enter(std::int32_t map_id, std::uint64_t character_id,
+	[[nodiscard]] std::future<Reply> enter(std::int32_t map_id, std::uint64_t character_id,
 	                                       SpawnPosition position = {}) {
-		return enqueue({character_id, map_id, position, {}});
+		return enqueue({Operation::enter, character_id, map_id, position, {}});
 	}
 
-	[[nodiscard]] std::future<Result> leave(std::uint64_t character_id) {
-		return enqueue({character_id, std::nullopt, {}, {}});
+	[[nodiscard]] std::future<Reply> move(std::int32_t map_id, std::uint64_t character_id,
+	                                      SpawnPosition position) {
+		return enqueue({Operation::move, character_id, map_id, position, {}});
+	}
+
+	[[nodiscard]] std::future<Reply> leave(std::uint64_t character_id) {
+		return enqueue({Operation::leave, character_id, 0, {}, {}});
 	}
 
 	// Single consumer. A fixed batch limits work per tick even if producers
@@ -49,10 +61,7 @@ public:
 			batch.swap(pending_);
 		}
 		for(auto& request : batch) {
-			const auto result = request.map_id
-				? attach(players, *request.map_id, request.character_id, request.position)
-				: (players.detach(request.character_id) ? Result::detached : Result::not_owned);
-			request.reply.set_value(result);
+			request.reply.set_value(apply(players, request));
 		}
 	}
 
@@ -66,29 +75,57 @@ public:
 			abandoned.swap(pending_);
 		}
 		for(auto& request : abandoned) {
-			request.reply.set_value(Result::stopped);
+			request.reply.set_value({Result::stopped});
 		}
 	}
 
 private:
+	enum class Operation { enter, move, leave };
+
 	struct Request {
+		Operation operation;
 		std::uint64_t character_id;
-		std::optional<std::int32_t> map_id;
+		std::int32_t map_id;
 		SpawnPosition position;
-		std::promise<Result> reply;
+		std::promise<Reply> reply;
 	};
 
-	std::future<Result> enqueue(Request request) {
+	std::future<Reply> enqueue(Request request) {
 		auto result = request.reply.get_future();
 		std::scoped_lock lock(mutex_);
 		if(closed_) {
-			request.reply.set_value(Result::stopped);
+			request.reply.set_value({Result::stopped});
 		} else if(pending_.size() >= capacity_) {
-			request.reply.set_value(Result::queue_full);
+			request.reply.set_value({Result::queue_full});
 		} else {
 			pending_.push_back(std::move(request));
 		}
 		return result;
+	}
+
+	static Reply apply(PlayerState& players, const Request& request) {
+		switch(request.operation) {
+			case Operation::enter:
+				return {attach(players, request.map_id, request.character_id, request.position)};
+			case Operation::move: {
+				using Move = PlayerState::MoveResult;
+				switch(players.move(request.map_id, request.character_id, request.position)) {
+					case Move::moved: return {Result::moved};
+					case Move::not_owned: return {Result::not_owned};
+					case Move::wrong_map: return {Result::wrong_map};
+					case Move::invalid_position: return {Result::invalid_position};
+				}
+				std::terminate();
+			}
+			case Operation::leave: {
+				const auto departed = players.find(request.character_id);
+				if(!departed || !players.detach(request.character_id)) {
+					return {Result::not_owned};
+				}
+				return {Result::detached, departed};
+			}
+		}
+		std::terminate();
 	}
 
 	static Result attach(PlayerState& players, std::int32_t map_id, std::uint64_t character_id,
