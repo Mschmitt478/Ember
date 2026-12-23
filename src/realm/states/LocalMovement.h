@@ -27,9 +27,9 @@ decode_local_movement(Stream& stream) {
     }
     const auto& info = packet->info;
     using F = std::remove_cvref_t<decltype(info.flags)>;
-    const auto unsupported = F::on_transport | F::ontransport | F::flying |
-                                 F::spline_enabled | F::spline_elevation;
-    if((info.flags & unsupported) != F::none) {
+    const auto unsupported = F::mf_on_transport | F::mf_ontransport | F::mf_flying |
+                                 F::mf_spline_enabled | F::mf_spline_elevation;
+    if((info.flags & unsupported) != F::mf_none) {
         return std::nullopt;
     }
     return map::SpawnPosition{info.position.x, info.position.y, info.position.z, info.orientation};

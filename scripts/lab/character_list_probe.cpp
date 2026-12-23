@@ -312,9 +312,9 @@ bool replay_arrival(ember::log::Logger& logger, const Arrival& arrival) {
         constexpr SpawnPosition forward{13.5f, -33.25f, 56.75f, 1.5f};
         constexpr SpawnPosition heartbeat{14.5f, -31.25f, 56.75f, 1.75f};
         constexpr SpawnPosition stop_position{15.5f, -30.25f, 56.75f, 2.f};
-        if(!replay_motion<msg_move_start_forward_c>(local, MovementFlags::forward, forward) ||
-           !replay_motion<msg_move_heartbeat_c>(local, MovementFlags::forward, heartbeat) ||
-           !replay_motion<msg_move_stop_c>(local, MovementFlags::none, stop_position)) {
+        if(!replay_motion<msg_move_start_forward_c>(local, MovementFlags::mf_forward, forward) ||
+           !replay_motion<msg_move_heartbeat_c>(local, MovementFlags::mf_forward, heartbeat) ||
+           !replay_motion<msg_move_stop_c>(local, MovementFlags::mf_none, stop_position)) {
             std::cerr << "Production movement payload replay failed.\n";
             return false;
         }
