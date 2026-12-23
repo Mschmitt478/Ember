@@ -13,6 +13,8 @@ on:
       - 'scripts/lab/test_character_smoke.py'
       - 'scripts/lab/stack_smoke.py'
       - 'scripts/lab/solo_playtest.py'
+      - 'scripts/lab/solo_state.py'
+      - 'scripts/lab/test_solo_state.py'
       - 'scripts/lab/solo_relay.py'
       - 'scripts/lab/test_solo_playtest.py'
       - 'scripts/lab/test_stack_smoke.py'
@@ -77,3 +79,5 @@ jobs:
         run: python3 scripts/lab/character_smoke.py --combined
       - name: Provision generated solo account and verify host-only playable topology
         run: python3 scripts/lab/solo_playtest.py --synthetic-check
+      - name: Retain and restore a solo realm across full-stack restart
+        run: python3 scripts/lab/solo_playtest.py --persistent-check

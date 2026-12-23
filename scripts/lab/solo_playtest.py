@@ -26,6 +26,7 @@ from dbc_preflight import REPO, required_tables
 from fusion_smoke import INSTALL, DONE, read_template
 from stack_smoke import make_profiles, make_combined_profile, write_config, synthetic_category
 from solo_relay import PORTS, SoloRelay, relay_inside
+from solo_state import SoloState
 
 INSIDE = "/usr/src/ember/scripts/lab/solo_playtest.py"
 USERNAME = "EMBERLAB"
@@ -223,7 +224,9 @@ def build_profile(work, data, password):
     return combined
 
 
-def inside(kind):
+def inside(kind, resume=False, fixture_step=None):
+    if fixture_step and kind != "synthetic":
+        raise db.SmokeError("Fixture persistence modes require synthetic input")
     if {name for _, name in socket.if_nameindex()} != {"lo"}:
         raise db.SmokeError("Refusing solo Fusion outside its no-network namespace")
     password = sys.stdin.readline(64).strip()
@@ -265,8 +268,10 @@ def inside(kind):
             if not stop_requested:
                 # Do not print credentials or private DBC content. Check the
                 # locally generated account's actual roster through live RPC.
-                subprocess.run([str(INSTALL / "tools/ember-lab-character-list"), "--solo"],
-                               cwd=work, timeout=10, check=True)
+                probe_mode = {"save": "--solo-persist", "restore": "--solo-restored"}.get(
+                    fixture_step, "--solo-resume" if resume else "--solo")
+                subprocess.run([str(INSTALL / "tools/ember-lab-character-list"), probe_mode],
+                               cwd=work, timeout=25 if fixture_step else 10, check=True)
                 print(READY, flush=True)
             if stop_requested and process.poll() is None:
                 process.send_signal(signal.SIGTERM)
@@ -296,13 +301,16 @@ def verify_isolation(engine, database):
         raise db.SmokeError("Refusing a Docker network for solo Fusion")
 
 
-def operator(engine, image, mysql, kind, source=None):
+def operator(engine, image, mysql, kind, source=None, state=None, fixture_step=None):
     key = uuid.uuid4().hex
     database = "ember-solo-db-" + key
     service = "ember-solo-fusion-" + key
-    db_password = secrets.token_hex(24)
-    root_password = secrets.token_hex(24)
-    game_password = secrets.token_hex(6).upper()
+    db_password = state.data["db_password"] if state else secrets.token_hex(24)
+    root_password = state.data["root_password"] if state else secrets.token_hex(24)
+    game_password = state.data["game_password"] if state else secrets.token_hex(6).upper()
+    fresh = not state or state.fresh
+    storage = ["--volume", f"{state.volume}:/var/lib/mysql"] if state else ["--tmpfs", "/var/lib/mysql:rw,exec,size=1g"]
+    database_started = False
     salt = verifier = ""
     process = None
     with tempfile.TemporaryDirectory(prefix="ember-solo-host-") as directory:
@@ -317,49 +325,57 @@ def operator(engine, image, mysql, kind, source=None):
             suffix = ":ro,Z" if engine == "podman" else ":ro"
             mounts = ["--volume", f"{stage}:{CLIENT_INPUT}{suffix}"]
         try:
-            # This generated test account is local to the disposable DB.
-            try:
-                generated = db.run(engine, "run", "--rm", "--network", "none", "--cap-drop", "ALL",
-                                   "--read-only", "--entrypoint", str(INSTALL / "tools/srpgen"), image,
-                                   "--username", USERNAME, "--password", game_password, "--json", timeout=20)
-            except subprocess.TimeoutExpired:
-                raise db.SmokeError("Upstream credential generator timed out") from None
-            if generated.returncode:
-                raise db.SmokeError("Upstream credential generator failed")
-            salt, verifier = parse_srpgen(generated.stdout)
+            if fresh:
+                try:
+                    generated = db.run(engine, "run", "--rm", "--network", "none", "--cap-drop", "ALL",
+                                       "--read-only", "--entrypoint", str(INSTALL / "tools/srpgen"), image,
+                                       "--username", USERNAME, "--password", game_password, "--json", timeout=20)
+                except subprocess.TimeoutExpired:
+                    raise db.SmokeError("Upstream credential generator timed out") from None
+                if generated.returncode:
+                    raise db.SmokeError("Upstream credential generator failed")
+                salt, verifier = parse_srpgen(generated.stdout)
             db.checked(db.run(engine, "run", "--detach", "--name", database, "--network", "none",
-                              "--tmpfs", "/var/lib/mysql:rw,exec,size=1g",
+                              *storage,
                               "--env", "MYSQL_ROOT_PASSWORD", mysql,
                               "--bind-address=127.0.0.1", "--mysqlx=OFF",
                               env={**os.environ, "MYSQL_ROOT_PASSWORD": root_password}, timeout=45),
-                       "start disposable solo database")
+                       "start isolated solo database")
+            database_started = True
             verify_isolation(engine, database)
             db.wait_ready(engine, database, 120)
-            db.checked(db.sql(engine, database, "CREATE DATABASE ember_login;"), "create disposable DB")
-            schema = (REPO / "sql/mysql/login/schema.sql").read_text(encoding="utf-8")
-            db.checked(db.sql(engine, database, schema, "ember_login"), "import upstream login schema")
-            if db.sql(engine, database, seed_sql(salt, verifier), "ember_login").returncode:
-                raise db.SmokeError("Could not create the generated local account/character")
-            sql = (
-                f"CREATE USER '{DB_USER}'@'{DB_HOST}' IDENTIFIED BY '{db_password}'; "
-                f"GRANT SELECT ON ember_login.* TO '{DB_USER}'@'{DB_HOST}'; "
-                f"GRANT UPDATE (x,y,z,o) ON ember_login.characters TO '{DB_USER}'@'{DB_HOST}';"
-            )
-            provision = db.sql(engine, database, sql)
-            if provision.returncode:
-                detail = provision.stderr.replace(db_password, "<redacted>").strip()
-                raise db.SmokeError("Could not provision disposable service database user: " + detail)
+            if fresh:
+                db.checked(db.sql(engine, database, "CREATE DATABASE ember_login;"), "create disposable DB")
+                schema = (REPO / "sql/mysql/login/schema.sql").read_text(encoding="utf-8")
+                db.checked(db.sql(engine, database, schema, "ember_login"), "import upstream login schema")
+                if db.sql(engine, database, seed_sql(salt, verifier), "ember_login").returncode:
+                    raise db.SmokeError("Could not create the generated local account/character")
+                sql = (
+                    f"CREATE USER '{DB_USER}'@'{DB_HOST}' IDENTIFIED BY '{db_password}'; "
+                    f"GRANT SELECT ON ember_login.* TO '{DB_USER}'@'{DB_HOST}'; "
+                    f"GRANT UPDATE (x,y,z,o) ON ember_login.characters TO '{DB_USER}'@'{DB_HOST}';"
+                )
+                provision = db.sql(engine, database, sql)
+                if provision.returncode:
+                    detail = provision.stderr.replace(db_password, "<redacted>").strip()
+                    raise db.SmokeError("Could not provision disposable service database user: " + detail)
             result = db.sql(engine, database,
                 f"SELECT u.username,LENGTH(u.s),c.name,c.map,c.level FROM users u JOIN characters c "
                 f"ON u.id=c.account_id WHERE u.id={ACCOUNT_ID} AND c.id={CHARACTER_ID};", "ember_login")
             if result.returncode or result.stdout.strip() != f"{USERNAME}\t32\t{CHARACTER}\t0\t1":
                 raise db.SmokeError("Generated account or starter character failed DB verification")
-            print("Verified generated local account and one level-one human warrior in disposable MySQL.", flush=True)
+            if state and fresh:
+                state.ready()
+            print("Verified local account and one level-one human warrior in isolated MySQL.", flush=True)
+            print("PASS: retained solo database reopened." if state and not fresh else
+                  "PASS: new solo database initialized.", flush=True)
             with trace_path.open("wb") as output:
                 process = subprocess.Popen(
                     [engine, "run", "--rm", "-i", "--name", service, "--network", "container:" + database,
                      "--read-only", "--cap-drop", "ALL", "--tmpfs", "/tmp:rw,size=256m",
-                     *mounts, "--entrypoint", "/usr/bin/python3", image, INSIDE, "--inside", kind],
+                     *mounts, "--entrypoint", "/usr/bin/python3", image, INSIDE, "--inside", kind,
+                     *(["--resume-roster"] if not fresh else []),
+                     *(["--fixture-step", fixture_step] if fixture_step else [])],
                     stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT)
                 process.stdin.write((db_password + "\n").encode())
                 process.stdin.close()
@@ -379,10 +395,11 @@ def operator(engine, image, mysql, kind, source=None):
                 if kind == "synthetic":
                     print("PASS: disposable starter roster and host endpoints verified; no stock client login.", flush=True)
                 else:
-                    print(f"Local account: {USERNAME}\nTemporary password: {game_password}\n"
+                    print(f"Local account: {USERNAME}\n{'Persistent' if state else 'Temporary'} password: {game_password}\n"
                           f"Realm: Ember | character: {CHARACTER}\n"
                           "In your offline 5875 client's realmlist.wtf use: set realmlist 127.0.0.1\n"
-                          "Leave this terminal running while testing. Ctrl-C stops and deletes this disposable realm.",
+                          + ("Leave this terminal running while testing. Ctrl-C stops the server but retains your realm."
+                             if state else "Leave this terminal running while testing. Ctrl-C stops and deletes this disposable realm."),
                           flush=True)
                     try:
                         process.wait()
@@ -413,7 +430,16 @@ def operator(engine, image, mysql, kind, source=None):
             try:
                 check_cleanup(engine, service)
             finally:
-                check_cleanup(engine, database)
+                if state:
+                    # Stop MySQL cleanly before removing the container, and
+                    # never request volume removal for persistent state.
+                    if database_started:
+                        db.checked(db.run(engine, "stop", "--time", "30", database, timeout=40),
+                                   "stop retained solo database")
+                        db.checked(db.run(engine, "rm", database), "remove solo database container")
+                    state.verify_volume()
+                else:
+                    check_cleanup(engine, database)
 
 
 def main():
@@ -422,23 +448,27 @@ def main():
     parser.add_argument("--image", default="ember-lab-fusion:local")
     parser.add_argument("--inside", choices=("dbc", "mpq", "synthetic"), help=argparse.SUPPRESS)
     parser.add_argument("--relay", choices=PORTS, type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--resume-roster", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--fixture-step", choices=("save", "restore"), help=argparse.SUPPRESS)
+    parser.add_argument("--state-dir", type=Path, help="opt-in private persistent solo realm directory (0700)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dbc-dir", type=Path, help="already extracted, local 5875 client DBC directory")
     mode.add_argument("--client-data", type=Path, help="locally owned stock 5875 Data directory")
     mode.add_argument("--synthetic-check", action="store_true", help="isolated CI/bootstrap check with no client")
+    mode.add_argument("--persistent-check", action="store_true", help="isolated synthetic save/restart volume check")
     args = parser.parse_args()
     try:
         if args.relay:
             relay_inside(args.relay)
             return 0
         if args.inside:
-            inside(args.inside)
+            inside(args.inside, args.resume_roster, args.fixture_step)
             return 0
         if args.dbc_dir:
             kind, source = "dbc", args.dbc_dir.resolve()
         elif args.client_data:
             kind, source = "mpq", args.client_data.resolve()
-        elif args.synthetic_check:
+        elif args.synthetic_check or args.persistent_check:
             kind, source = "synthetic", None
         else:
             parser.error("provide --client-data or --dbc-dir (or --synthetic-check for CI)")
@@ -448,7 +478,29 @@ def main():
                            "locate prebuilt Ember builder image")
         mysql = db.checked(db.run(args.engine, "image", "inspect", "--format", "{{.Id}}", db.IMAGE),
                            "locate pre-pulled MySQL image")
-        operator(args.engine, image, mysql, kind, source)
+        if args.state_dir and (args.synthetic_check or args.persistent_check):
+            parser.error("synthetic checks cannot use player state")
+        if args.persistent_check:
+            # This test owns a random, labeled volume and a private temporary
+            # directory. Never touch a pre-existing player volume.
+            with tempfile.TemporaryDirectory(prefix="ember-solo-state-fixture-") as directory:
+                state_path = Path(directory) / "state"
+                state = SoloState(state_path, args.engine, mysql)
+                try:
+                    with state:
+                        operator(args.engine, image, mysql, kind, state=state, fixture_step="save")
+                    with SoloState(state_path, args.engine, mysql) as restored:
+                        operator(args.engine, image, mysql, kind, state=restored, fixture_step="restore")
+                    print("PASS: isolated solo database volume and saved character survived cold full-stack restart.", flush=True)
+                finally:
+                    if state.created_volume:
+                        state.verify_volume()
+                        db.checked(db.run(args.engine, "volume", "rm", state.volume), "remove only the generated fixture volume")
+        elif args.state_dir:
+            with SoloState(args.state_dir, args.engine, mysql) as state:
+                operator(args.engine, image, mysql, kind, source, state)
+        else:
+            operator(args.engine, image, mysql, kind, source)
         return 0
     except (db.SmokeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         print(f"Solo playtest FAILED: {exc}", file=sys.stderr)

@@ -549,3 +549,37 @@ and check the saved location. A forced disconnect before committing
 logout can still lose movement; restarting the entire existing disposable
 launcher creates a fresh database by design. Persistent opt-in local
 database lifecycle and abrupt disconnect checkpoints are separate M2 work.
+
+### M2: opt-in durable local realm
+
+The default playtest remains disposable. To retain this solo character's
+database and generated local account, select a **new or previously
+initialized private state directory**:
+
+```sh
+python3 scripts/lab/solo_playtest.py --engine podman \
+  --image ember-lab-fusion:local \
+  --client-data /path/to/locally-owned/5875/Data \
+  --state-dir "$HOME/ember-solo-state"
+```
+
+Use the same state directory and original MySQL image/engine on each
+subsequent run. The first start creates a uniquely labelled named volume
+and stores a private manifest (directory mode 0700, file mode 0600); the
+second start reuses that database and local credentials without reseeding.
+Explicit logout commits position before sending success; stop the server
+normally after logout. Ctrl-C stops and removes the transient service and
+database containers but does not remove the persistent volume. No network
+interfaces/port exposure changes. Do not commit the manifest, share its
+credentials, or delete the volume unless you intend to reset progress.
+The launcher refuses arbitrary, incomplete, missing, mismatched or busy
+state instead of silently starting over.
+
+Use `python3 scripts/lab/solo_playtest.py --persistent-check` with a built
+image and local MySQL image to exercise a separate, temporary, synthetic
+realm: live character roster, map movement and production logout save,
+clean stop of both services and MySQL, fresh containers using the retained
+volume, and exact saved position retrieved via the new live roster. The
+fixture removes only its own uniquely labelled generated volume. No game
+client or assets are used. A hard crash before a confirmed logout is not
+yet a durable game-world checkpoint.
