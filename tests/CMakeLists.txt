@@ -78,6 +78,12 @@ target_include_directories(player_spawn_probe PRIVATE ${CMAKE_SOURCE_DIR}/src/li
 add_test(NAME PlayerSpawnPackets COMMAND player_spawn_probe)
 set_tests_properties(PlayerSpawnPackets PROPERTIES TIMEOUT 15)
 install(TARGETS player_spawn_probe RUNTIME DESTINATION ${CMAKE_INSTALL_PREFIX}/tools)
+add_executable(local_world_bridge_probe ${CMAKE_SOURCE_DIR}/scripts/lab/local_world_bridge_probe.cpp)
+target_include_directories(local_world_bridge_probe PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(local_world_bridge_probe PRIVATE Threads::Threads)
+add_test(NAME LocalWorldBridge COMMAND local_world_bridge_probe)
+set_tests_properties(LocalWorldBridge PROPERTIES TIMEOUT 15)
+install(TARGETS local_world_bridge_probe RUNTIME DESTINATION ${CMAKE_INSTALL_PREFIX}/tools)
 
 add_custom_command(TARGET ${EXECUTABLE_NAME} PRE_BUILD
                    COMMAND ${CMAKE_COMMAND} -E copy_directory

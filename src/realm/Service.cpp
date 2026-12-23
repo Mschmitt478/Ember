@@ -454,6 +454,10 @@ void Service::seed_xorshift_rng() {
 	std::ranges::generate(rng::xorshift::seed, engine);
 }
 
+void Service::set_local_world_bridge(std::shared_ptr<map::LocalWorldBridge> bridge) {
+	local_world_ = std::move(bridge);
+}
+
 void Service::stop() {
 	if(stopped.exchange(true)) {
 		return;

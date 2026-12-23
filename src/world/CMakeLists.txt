@@ -12,6 +12,7 @@ set(LIBRARY_HDR
     MapRunner.h
     MapPlayerState.h
     MapPlayerHandoff.h
+    LocalWorldBridge.h
     Watchdog.h
     WorldRPCServer.h
     DBCRequired.h

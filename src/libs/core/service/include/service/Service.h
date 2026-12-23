@@ -10,8 +10,11 @@
 
 #include <service/Config.h>
 #include <boost/program_options/variables_map.hpp>
+#include <memory>
 
 namespace ember {
+
+namespace map { class LocalWorldBridge; }
 
 class Service {
 public:
@@ -20,6 +23,9 @@ public:
 
 	virtual int run(const boost::program_options::variables_map&) = 0;
 	virtual void stop() = 0;
+
+	// Optional in-process dependency, supplied only by an opted-in Fusion.
+	virtual void set_local_world_bridge(std::shared_ptr<map::LocalWorldBridge>) {}
 };
 
 } // ember

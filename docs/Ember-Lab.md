@@ -279,3 +279,32 @@ snapshot and roster identity. Synthetic display/faction/health constants
 do not represent full player stats. No client, database write, external
 admission, auth/crypto change, or movement routing is tested. Rollback
 to `4fb0e74477c28a76afee3d719998eecd0428f1ce`.
+
+### Process-local world dependency (solo compatibility profile)
+
+Ember's current network World RPC has no implemented admission path. Do
+not expose an unchecked enter operation on that socket. The optional
+`[lab] local_world = true` Fusion setting creates a shared bridge within
+one process and passes it to the services during construction; default is
+off, and distributed service processes remain unchanged. A running,
+validated World Service publishes its own bounded map mailbox; stopping
+withdraws and closes it, so stale callers cannot attach to a new world.
+The bridge does not automatically make an account/character eligible.
+The realm's existing authenticated roster selection still needs to call it
+in a subsequent slice; no packet, RPC, authentication or crypto changes.
+
+```sh
+c++ -std=c++20 -pthread -Wall -Wextra -Werror -pedantic -Isrc \
+  scripts/lab/local_world_bridge_probe.cpp -o /tmp/ember-bridge &&
+  /tmp/ember-bridge
+```
+
+The disposable existing `world_smoke.py` now also checks that Fusion's
+default-off and explicit opt-in behave as configured, then loads the real
+World Service twice in its own probe process: synthetic character 9201 is
+attached, moved and detached by the service-owned running map loop; a stale
+mailbox is refused after stop. These are in-process calls using the actual
+World Service, not client login or a new externally callable admission RPC.
+Continue with a roster-backed, already authenticated client selection and
+ordinary game-state updates before declaring the client's playtest ready.
+Rollback: `86b01da9b2e0ee363660e8c42c8edc8a27f897af`.

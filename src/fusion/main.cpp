@@ -80,6 +80,8 @@ int main(int argc, const char* argv[]) try {
 	glob_params = Params {
 		.args = &args,
 		.logger = &logger,
+		.local_world = args["lab.local_world"].as<bool>()
+			? std::make_shared<map::LocalWorldBridge>() : nullptr,
 	};
 
 	const auto ret = launch(args, *root, logger);
@@ -104,6 +106,7 @@ Params create_params(std::shared_ptr<commands::Command> registry) {
 		.registry = std::move(registry),
 		.args = glob_params.args,
 		.logger = glob_params.logger,
+		.local_world = glob_params.local_world,
 	};
 }
 
@@ -238,6 +241,7 @@ void stop_services() {
 opts::variables_map parse_arguments(const int argc, const char* argv[]) {
 	opts::options_description config_opts("Fusion configuration options");
 	config_opts.add_options()
+		("lab.local_world", opts::value<bool>()->default_value(false))
 		("mdns.active", opts::value<bool>()->required())
 		("mdns.config", opts::value<std::string>()->required())
 		("mdns.prefix", opts::value<std::string>()->required())

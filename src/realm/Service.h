@@ -32,6 +32,7 @@ class EMBER_EXPORT_SERVICE Service final : public ember::Service {
 	ServiceContext context;
 	std::binary_semaphore stop_flag;
 	std::atomic_bool stopped;
+	std::shared_ptr<map::LocalWorldBridge> local_world_;
 
 	// todo, a bunch of this stuff can be moved out of here
 	void seed_xorshift_rng();
@@ -50,6 +51,7 @@ public:
 
 	int run(const boost::program_options::variables_map& args);
 	void stop();
+	void set_local_world_bridge(std::shared_ptr<map::LocalWorldBridge> bridge) override;
 };
 
 extern "C" EMBER_EXPORT_SERVICE Service* create_realm(log::Logger& logger, commands::Command& registry);

@@ -90,13 +90,18 @@ def read_log(path):
     return path.read_text(encoding="utf-8", errors="replace")
 
 
-def run_inside(reject):
+def run_inside(reject, local_bridge=False):
     if {name for _, name in socket.if_nameindex()} != {"lo"}:
         raise SmokeError("Refusing to run outside an isolated loopback namespace.")
     with tempfile.TemporaryDirectory(prefix="ember-world-") as directory:
         work = Path(directory)
         data = make_dbcs(work)
         cfg = make_world_profile(INSTALL, work, data, ABSENT_MAP if reject else MAP_ID)
+        if local_bridge:
+            profile = read_template(cfg)
+            profile["lab"] = {"local_world": "true"}
+            with cfg.open("w", encoding="utf-8") as output:
+                profile.write(output)
         log = work / "stdout.log"
         with log.open("wb") as output:
             process = subprocess.Popen(
@@ -136,6 +141,8 @@ def run_inside(reject):
                     raise SmokeError("Unknown map unexpectedly reached world readiness.")
                 if not reject and STOPPED not in trace:
                     raise SmokeError("World service did not report a normal shutdown.")
+                if local_bridge != ("Local world bridge published" in trace):
+                    raise SmokeError("Fusion local bridge opt-in did not match actual service behavior.")
             finally:
                 if process.poll() is None:
                     process.kill()
@@ -143,22 +150,36 @@ def run_inside(reject):
                 print(read_log(log), end="", flush=True)
 
 
+def run_bridge_inside():
+    if {name for _, name in socket.if_nameindex()} != {"lo"}:
+        raise SmokeError("Refusing local world probe outside isolated loopback")
+    with tempfile.TemporaryDirectory(prefix="ember-world-bridge-") as directory:
+        work = Path(directory)
+        data = make_dbcs(work)
+        make_world_profile(INSTALL, work, data, MAP_ID)
+        subprocess.run([str(INSTALL / "tools" / "ember-lab-local-world"), str(work / "world.conf")],
+                       cwd=work, timeout=15, check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", choices=("docker", "podman"), default="docker")
     parser.add_argument("--image", default="ember-lab-fusion:local")
-    parser.add_argument("--inside", choices=("valid", "missing"), help=argparse.SUPPRESS)
+    parser.add_argument("--inside", choices=("valid", "missing", "bridge", "fusion_bridge"), help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
         if args.inside:
-            run_inside(args.inside == "missing")
+            if args.inside == "bridge":
+                run_bridge_inside()
+            else:
+                run_inside(args.inside == "missing", args.inside == "fusion_bridge")
             return 0
         image = db.checked(db.run(args.engine, "image", "inspect", "--format", "{{.Id}}", args.image),
                            "locate the local Fusion builder image")
         if not image:
             raise SmokeError("Build the local Fusion image before running the smoke.")
         print(f"Fusion builder image: {image}", flush=True)
-        for scenario in ("valid", "valid", "missing"):
+        for scenario in ("valid", "valid", "missing", "fusion_bridge", "bridge", "bridge"):
             name = "ember-world-smoke-" + uuid.uuid4().hex
             try:
                 subprocess.run(
@@ -169,7 +190,8 @@ def main():
                 )
             finally:
                 check_cleanup(args.engine, name)
-        print("PASS: two fresh world loops ticked; the missing map was rejected. No player entered.")
+        print("PASS: two fresh world loops ticked; the missing map was rejected. No player entered through the network.")
+        print("PASS: Fusion opt-in published the local mailbox; two real World Service instances processed work and stopped.")
         return 0
     except (OSError, ValueError, KeyError, configparser.Error, SmokeError, db.SmokeError,
             subprocess.SubprocessError) as exc:

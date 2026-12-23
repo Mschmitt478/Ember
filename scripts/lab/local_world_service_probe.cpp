@@ -1,0 +1,115 @@
+/*
+ * Copyright (c) 2026 Ember
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ */
+#include <world/LocalWorldBridge.h>
+#include <world/Service.h>
+#include <commands/Commands.h>
+#include <logger/Logger.h>
+#include <boost/program_options.hpp>
+#include <chrono>
+#include <cstdlib>
+#include <exception>
+#include <future>
+#include <memory>
+#include <string>
+#include <vector>
+#include <fstream>
+#include <iostream>
+#include <thread>
+
+namespace {
+using namespace std::chrono_literals;
+using namespace ember::map;
+using Result = PlayerHandoff::Result;
+
+bool expect(std::future<PlayerHandoff::Reply> future, Result expected) {
+    return future.wait_for(2s) == std::future_status::ready && future.get().status == expected;
+}
+
+bool exercise(ember::world::Service& world, const boost::program_options::variables_map& args) {
+    auto bridge = std::make_shared<LocalWorldBridge>();
+    ember::Service& service = world;
+    service.set_local_world_bridge(bridge);
+    if(bridge->acquire()) {
+        return false;
+    }
+    std::promise<int> completion;
+    auto result = completion.get_future();
+    std::jthread runner([&](std::stop_token stop) {
+        std::stop_callback on_stop(stop, [&] { service.stop(); });
+        try {
+            completion.set_value(service.run(args));
+        } catch(...) {
+            completion.set_exception(std::current_exception());
+        }
+    });
+
+    std::shared_ptr<PlayerHandoff> mailbox;
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while(!(mailbox = bridge->acquire())) {
+        if(std::chrono::steady_clock::now() >= deadline ||
+           result.wait_for(0s) == std::future_status::ready) {
+            return false;
+        }
+        std::this_thread::sleep_for(10ms);
+    }
+    constexpr SpawnPosition start{12.5f,-34.25f,56.75f,1.25f};
+    constexpr SpawnPosition end{15.5f,-30.25f,56.75f,2.0f};
+    if(!expect(mailbox->enter(4242, 9201, start), Result::attached) ||
+       !expect(mailbox->enter(4242, 9201, {}), Result::already_owned) ||
+       !expect(mailbox->enter(4243, 9202, start), Result::unknown_map) ||
+       !expect(mailbox->move(4242, 9201, end), Result::moved)) {
+        return false;
+    }
+    auto leave = mailbox->leave(9201);
+    if(leave.wait_for(2s) != std::future_status::ready) {
+        return false;
+    }
+    auto detached = leave.get();
+    if(detached.status != Result::detached || !detached.departure ||
+       detached.departure->map_id != 4242 || detached.departure->position != end ||
+       detached.departure->updates == 0 ||
+       !expect(mailbox->move(4242, 9201, start), Result::not_owned)) {
+        return false;
+    }
+    std::cout << "World service-owned character 9201 moved to ("
+              << detached.departure->position.x << ", " << detached.departure->position.y
+              << ", " << detached.departure->position.z << ") and departed.\n";
+    runner.request_stop();
+    runner.join();
+    if(result.get() != EXIT_SUCCESS || bridge->acquire() ||
+       !expect(mailbox->enter(4242, 9201, start), Result::stopped)) {
+        return false;
+    }
+    std::cout << "PASS: real World Service accepted process-local work and withdrew its mailbox on stop. No client login.\n";
+    return true;
+}
+}
+
+int main(int argc, char** argv) try {
+    if(argc != 2) {
+        std::cerr << "Usage: ember-lab-local-world <disposable world config>\n";
+        return EXIT_FAILURE;
+    }
+    boost::program_options::variables_map args;
+    std::ifstream file(argv[1]);
+    if(!file) {
+        return EXIT_FAILURE;
+    }
+    boost::program_options::store(boost::program_options::parse_config_file(file, ember::world::Service::options(), true), args);
+    boost::program_options::notify(args);
+    if(args["spark.address"].as<std::string>() != "127.0.0.1" ||
+       args["world.map_id"].as<std::vector<std::int32_t>>() != std::vector<std::int32_t>{4242}) {
+        return EXIT_FAILURE;
+    }
+    ember::log::Logger logger;
+    auto registry = ember::commands::create("lab");
+    ember::world::Service world(logger, *registry);
+    return exercise(world, args) ? EXIT_SUCCESS : EXIT_FAILURE;
+} catch(const std::exception& e) {
+    std::cerr << "Local world service smoke failed: " << e.what() << '\n';
+    return EXIT_FAILURE;
+}
