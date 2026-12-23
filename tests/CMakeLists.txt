@@ -85,6 +85,13 @@ add_test(NAME LocalWorldBridge COMMAND local_world_bridge_probe)
 set_tests_properties(LocalWorldBridge PROPERTIES TIMEOUT 15)
 install(TARGETS local_world_bridge_probe RUNTIME DESTINATION ${CMAKE_INSTALL_PREFIX}/tools)
 
+add_executable(world_session_probe ${CMAKE_SOURCE_DIR}/scripts/lab/world_session_probe.cpp)
+target_include_directories(world_session_probe PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(world_session_probe PRIVATE Threads::Threads)
+add_test(NAME WorldPlayerSession COMMAND world_session_probe)
+set_tests_properties(WorldPlayerSession PROPERTIES TIMEOUT 15)
+install(TARGETS world_session_probe RUNTIME DESTINATION ${CMAKE_INSTALL_PREFIX}/tools)
+
 add_custom_command(TARGET ${EXECUTABLE_NAME} PRE_BUILD
                    COMMAND ${CMAKE_COMMAND} -E copy_directory
                    ${CMAKE_SOURCE_DIR}/tests/test_data ${CMAKE_CURRENT_BINARY_DIR}/test_data)

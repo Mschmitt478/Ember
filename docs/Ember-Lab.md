@@ -308,3 +308,31 @@ World Service, not client login or a new externally callable admission RPC.
 Continue with a roster-backed, already authenticated client selection and
 ordinary game-state updates before declaring the client's playtest ready.
 Rollback: `86b01da9b2e0ee363660e8c42c8edc8a27f897af`.
+
+### Scope map ownership to the gameplay session
+
+A map owner must not survive a client's disconnection or a canceled
+world entry. An internal weak lifetime marker now accompanies scoped
+enter, move and leave requests. The map thread rejects expired requests,
+reaps disconnected owners before applying a batch and on its normal tick,
+and refuses mismatched requests without removing the current owner. The
+marker is not an authentication mechanism; the realm must still use its
+existing authenticated roster path. Only that session retains the strong
+reference; even queued requests and replies cannot prolong it. The
+successful enter response includes the actual map-owned spawn snapshot.
+Existing unscoped fixture operations remain available but cannot alter a
+scoped owner. No network admission or new auth changes.
+
+```sh
+c++ -std=c++20 -pthread -Wall -Wextra -Werror -pedantic -Isrc \
+  scripts/lab/world_session_probe.cpp -o /tmp/ember-session && /tmp/ember-session
+```
+
+The standalone test proves early cancellation, actual arrival coordinates,
+duplicates, same-session movement, stale requests, replacement, departure
+and late cancellation while retaining independent owners. The existing
+isolated world smoke also tests the scoped lifecycle against two fresh
+real World Services. Next: connect the already authenticated character
+selection to the local mailbox and use the returned snapshot for the
+initial world packets. Not a client playtest or durable save.
+Rollback: `27c8aaef485bfe3f8b1e7fa696872e241aa5403a`.

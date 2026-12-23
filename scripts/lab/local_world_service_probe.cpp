@@ -78,6 +78,29 @@ bool exercise(ember::world::Service& world, const boost::program_options::variab
     std::cout << "World service-owned character 9201 moved to ("
               << detached.departure->position.x << ", " << detached.departure->position.y
               << ", " << detached.departure->position.z << ") and departed.\n";
+    auto session = std::make_shared<const PlayerLease>();
+    const std::weak_ptr<const PlayerLease> stale = session;
+    auto other = std::make_shared<const PlayerLease>();
+    auto enter = mailbox->enter_scoped(4242, 9201, start, session);
+    if(enter.wait_for(2s) != std::future_status::ready) {
+        return false;
+    }
+    const auto arrived = enter.get();
+    if(arrived.status != Result::attached || !arrived.arrival ||
+       arrived.arrival->position != start || arrived.arrival->map_id != 4242 ||
+       !expect(mailbox->enter_scoped(4242, 9201, end, other), Result::already_owned) ||
+       !expect(mailbox->move_scoped(4242, 9201, end, other), Result::not_owned) ||
+       !expect(mailbox->move_scoped(4242, 9201, end, session), Result::moved)) {
+        return false;
+    }
+    session.reset();
+    if(!stale.expired() ||
+       !expect(mailbox->enter_scoped(4242, 9201, end, other), Result::attached) ||
+       !expect(mailbox->leave_scoped(9201, stale), Result::not_owned) ||
+       !expect(mailbox->leave_scoped(9201, other), Result::detached)) {
+        return false;
+    }
+    std::cout << "PASS: real map loop reclaimed disconnected session; duplicate and stale callers refused.\n";
     runner.request_stop();
     runner.join();
     if(result.get() != EXIT_SUCCESS || bridge->acquire() ||
