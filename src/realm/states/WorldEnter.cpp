@@ -8,6 +8,7 @@
 
 #include "WorldEnter.h"
 #include "LocalMovement.h"
+#include "LocalInitialState.h"
 #include "../ClientContext.h"
 #include "../ClientHandler.h"
 #include "../ClientConnection.h"
@@ -115,35 +116,39 @@ std::uint32_t get_time() {
 	return tm_now.tm_min + hour + dow + day + month + year;
 }
 
-void send_initial_world(ClientContext& ctx, const protocol::server::PlayerSpawn& spawn, bool local) {
+void send_initial_world(ClientContext& ctx, const protocol::server::PlayerSpawn& spawn, bool local, std::uint32_t zone = 0) {
 	ConnectionCork cork(ctx.connection()); // just a basic mechanism test
 
-	if(!local) {
+	if(local) {
+		if(!emit_local_initial_state(spawn, zone, get_time(), [&](auto& packet) { ctx.send(packet); })) {
+			return;
+		}
+	} else {
 		protocol::smsg_trigger_cinematic cinematic;
 		cinematic->sequence_id = 84; // legacy demonstration
 		ctx.send(cinematic);
+
+		protocol::smsg_login_verify_world verify_world;
+		if(!protocol::server::populate_login_verify(verify_world.payload, spawn)) {
+			return;
+		}
+		ctx.send(verify_world);
+
+		protocol::smsg_tutorial_flags tutorial_flags;
+		ctx.send(tutorial_flags);
+
+		protocol::smsg_create_player_object update_object;
+		update_object->player = spawn;
+		ctx.send(update_object);
+
+		protocol::smsg_login_settimespeed time_speed;
+		time_speed->speed = 0.01666667f;
+		time_speed->time = get_time();
+		ctx.send(time_speed);
+
+		protocol::smsg_account_data_times adt;
+		ctx.send(adt);
 	}
-
-	protocol::smsg_login_verify_world verify_world;
-	if(!protocol::server::populate_login_verify(verify_world.payload, spawn)) {
-		return;
-	}
-	ctx.send(verify_world);
-
-	protocol::smsg_tutorial_flags tutorial_flags;
-	ctx.send(tutorial_flags);
-
-	protocol::smsg_create_player_object update_object;
-	update_object->player = spawn;
-	ctx.send(update_object);
-
-	protocol::smsg_login_settimespeed time_speed;
-	time_speed->speed = 0.01666667f;
-	time_speed->time = get_time();
-	ctx.send(time_speed);
-
-	protocol::smsg_account_data_times adt;
-	ctx.send(adt);
 
 	/*protocol::smsg_weather weather;
 	weather->change = weather->INSTANT;
@@ -285,7 +290,7 @@ void poll_local_entry(ClientContext& ctx) {
 				return;
 			case Poll::ready:
 				state.state = State::entered;
-				send_initial_world(ctx, state.local_entry->spawn(), true);
+				send_initial_world(ctx, state.local_entry->spawn(), true, state.local_entry->character().zone);
 				LOG_INFO(ctx.logger, "Local world entry acknowledged for character {}", state.character_id);
 				return;
 			case Poll::pending:

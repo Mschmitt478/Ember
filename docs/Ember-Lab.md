@@ -502,3 +502,18 @@ It does **not** complete the original client's login handshake or render
 the world. The user must confirm the stock client path. On-screen success
 is still the acceptance criterion. Rollback: stop the launcher; no
 persistent schema migration. Previous verified branch: `277bfb3d465aa4789b937468a7f75fcb95158c87`.
+
+### Walking-slice client initial state
+
+The opt-in local path sends the existing generated 5875 client packets for
+world verification, account timestamps, rest, temporary bind at the admitted
+spawn, tutorials, empty spellbook, empty 120-button action bar, 64 empty
+reputation slots, game time, and the self object. This is a bounded walking
+profile, not an implementation of spells, reputation, saved homebinds or
+character progression. The order and reputation slot layout were checked
+against the classic public CMaNGOS implementation (reference only; no code
+import): https://github.com/cmangos/mangos-classic/blob/master/src/game/Entities/Player.cpp
+and https://github.com/cmangos/mangos-classic/blob/master/src/game/Reputation/ReputationMgr.cpp.
+The live-roster probe serializes the same helper and verifies opcode order,
+lengths, bind coordinates and zero initial state, then performs movement.
+Actual stock client entry remains a separate acceptance test.

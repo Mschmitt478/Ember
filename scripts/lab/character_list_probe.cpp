@@ -7,6 +7,7 @@
 #include <CharacterClientStub.h>
 #include <realm/states/LocalPlayerEntry.h>
 #include <realm/states/LocalMovement.h>
+#include <realm/states/LocalInitialState.h>
 #include <protocol/client/MoveStartForward.h>
 #include <protocol/client/MoveHeartbeat.h>
 #include <protocol/client/MoveStop.h>
@@ -19,6 +20,7 @@
 #include <bit>
 #include <vector>
 #include <array>
+#include <algorithm>
 #include <atomic>
 #include <limits>
 #include <optional>
@@ -109,6 +111,7 @@ public:
 			character.account_id = row->account_id();
 			character.realm_id = row->realm_id();
 			character.map = row->map();
+			character.zone = row->zone();
 			character.position = {row->x(), row->y(), row->z()};
 			character.orientation = row->orientation();
 			character.race = row->race();
@@ -135,6 +138,74 @@ public:
 	bool done() const { return done_; }
 	std::optional<Arrival> arrival() const { return arrival_; }
 };
+
+// Exercise the exact outbound sequence used in the live realm. Compare
+// opcode order and payload dimensions against the vanilla schema contract,
+// including the zero-valued empty UI state and the actual bind coordinates.
+bool verify_initial_state(const ember::protocol::server::PlayerSpawn& spawn,
+                          std::uint32_t zone) {
+    using namespace ember::protocol;
+    using OP = ServerOpcode;
+    constexpr std::array opcodes{
+        OP::smsg_login_verify_world, OP::smsg_account_data_times,
+        OP::smsg_set_rest_start, OP::smsg_bindpointupdate,
+        OP::smsg_tutorial_flags, OP::smsg_initial_spells,
+        OP::smsg_action_buttons, OP::smsg_initialize_factions,
+        OP::smsg_login_settimespeed, OP::smsg_update_object
+    };
+    constexpr std::array<std::size_t, 10> sizes{20, 128, 4, 20, 32, 5, 480, 324, 8, 132};
+    constexpr std::uint32_t clock = 0x12345678;
+    std::size_t index = 0;
+    bool valid = true;
+    const auto empty = [](const auto& bytes, std::size_t from = 0) {
+        return std::all_of(bytes.begin() + from, bytes.end(), [](auto v) { return v == 0; });
+    };
+    const auto le32 = [](const auto& bytes, std::size_t offset) {
+        std::uint32_t value = 0;
+        for(std::size_t i = 0; i < 4; ++i) {
+            value |= static_cast<std::uint32_t>(bytes.at(offset+i)) << (i*8);
+        }
+        return value;
+    };
+    auto capture = [&](auto& packet) {
+        std::vector<std::uint8_t> bytes;
+        spark::io::BufferAdaptor buffer(bytes);
+        spark::io::BinaryStream stream(buffer, spark::io::endian::little);
+        if(index >= sizes.size() || packet.opcode != opcodes[index] ||
+           !packet->write_to_stream(stream) || bytes.size() != sizes[index]) {
+            valid = false;
+            return;
+        }
+        switch(index) {
+            case 1: case 2: case 4: case 5: case 6:
+                valid &= empty(bytes);
+                break;
+            case 3:
+                valid &= le32(bytes, 0) == std::bit_cast<std::uint32_t>(spawn.x) &&
+                         le32(bytes, 4) == std::bit_cast<std::uint32_t>(spawn.y) &&
+                         le32(bytes, 8) == std::bit_cast<std::uint32_t>(spawn.z) &&
+                         le32(bytes, 12) == spawn.map && le32(bytes, 16) == zone;
+                break;
+            case 7:
+                valid &= le32(bytes, 0) == 64 && empty(bytes, 4);
+                break;
+            case 8:
+                valid &= le32(bytes, 0) == clock &&
+                         le32(bytes, 4) == std::bit_cast<std::uint32_t>(0.01666667f);
+                break;
+            default: break;
+        }
+        ++index;
+    };
+    if(!ember::realm::world_enter::emit_local_initial_state(spawn, zone, clock, capture) ||
+       !valid || index != sizes.size()) {
+        return false;
+    }
+    auto invalid = spawn;
+    invalid.guid = 0;
+    return !ember::realm::world_enter::emit_local_initial_state(invalid, zone, clock, capture) &&
+           index == sizes.size() && valid;
+}
 
 // Encode real outgoing payloads from a known synthetic roster identity and
 // the exact position observed on the owning map thread. Fixture appearance
@@ -316,6 +387,11 @@ bool replay_arrival(ember::log::Logger& logger, const Arrival& arrival) {
 			return false;
 		}
 		std::cout << "PASS: production realm entry helper used the live roster and map acknowledgment to encode initial packets. No client login.\n";
+        if(!verify_initial_state(spawn, local.character().zone) || !verify_initial_state(spawn, 12)) {
+            std::cerr << "Initial world gameplay payload sequence mismatch.\n";
+            return false;
+        }
+        std::cout << "PASS: production local entry emitted ten ordered 5875 gameplay payloads with temporary bind, empty spell/action state, 64 reputation slots and self-create. No client.\n";
         using namespace ember::protocol;
         constexpr SpawnPosition forward{13.5f, -33.25f, 56.75f, 1.5f};
         constexpr SpawnPosition heartbeat{14.5f, -31.25f, 56.75f, 1.75f};
