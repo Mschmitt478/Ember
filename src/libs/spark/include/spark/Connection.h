@@ -60,6 +60,8 @@ public:
 	boost::asio::awaitable<std::span<std::uint8_t>> receive_msg();
 	void start(ReceiveHandler handler);
 	void close();
+	// Cancel established socket I/O on its own strand during service stop.
+	static void shutdown(const std::shared_ptr<Connection>& connection);
 };
 
 } // spark, ember

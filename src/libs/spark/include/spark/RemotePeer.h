@@ -80,6 +80,7 @@ public:
 	void open_channel(std::string type, Handler& handler);
 	void remove_handler(Handler& handler);
 	void start();
+	void shutdown();
 };
 
 } // spark, ember
