@@ -439,3 +439,63 @@ No original client session has been verified. A valid locally provisioned
 account, one real starter-map character and user-provided compatible DBC
 inputs are still necessary for the stock client acceptance.
 Rollback: `3c08f9b48aef6f00928f361886d4610bc7f8a7fb`.
+
+### Prepare the actual offline solo acceptance session
+
+There is now an owner-run, disposable launcher. It uses the existing upstream
+`srpgen` executable to create a fresh temporary game account, seeds one
+level-one human warrior Emberwalker at the upstream Elwynn spawn on map 0,
+starts the actual six-service local Fusion profile and retrieves that
+character through the live internal Character RPC. No existing database,
+account, client configuration or installation is touched. The username and
+fresh password are printed only in the owner's local terminal, not CI.
+
+On the modern Linux test host, from the exact verified checkout:
+
+```sh
+podman build --target builder --build-arg build_type=Debug -t ember-lab-fusion:local .
+podman pull docker.io/library/mysql:8.0
+python3 scripts/lab/solo_playtest.py --engine podman \
+  --image ember-lab-fusion:local \
+  --client-data "$HOME/.local/share/wow-1.12.1-5875/client/Data"
+```
+
+Docker is also supported (`--engine docker`). Cache the images before
+disconnecting from the Internet. The launcher copies only locally provided
+DBC/patch MPQs into a temporary staging directory, filters extraction to
+required client DBC names, applies numeric patch overlays, verifies the
+actual WDBC frame and layout against Ember definitions, and generates
+the six server-only tables separately. It never substitutes synthetic
+records for a missing required client DBC. If Ember's existing MPQ
+extractor cannot read an archive, provide the extracted 5875 tables with
+`--dbc-dir /path/to/extracted/DBFilesClient` instead. No game assets leave
+the local computer. Temporary files and database are removed on exit.
+
+A dedicated internal container network with no default route and only
+127.0.0.1 host ports 3724 and 8085 is required. Spark and MySQL remain
+loopback within the shared container namespace. No STUN, router forwarding,
+external ports, database persistence or deployment to the retro LAN.
+The disposable DB identity grants only reads and login-history insertion.
+The launcher refuses other bindings and missing/mismatched data.
+
+Once the launcher prints host readiness, leave that terminal open, use the
+original stock 5875 offline client with `set realmlist 127.0.0.1`, enter
+the displayed EMBERLAB temporary credentials, choose Ember, select
+Emberwalker and enter the world. Walk forward, stop, turn, and log out;
+look for a local world-entry acknowledgment and a map movement acknowledgment
+in the server output when stopped. Press Ctrl-C in the launcher to remove
+the session. Do not provide the password or copy any client file into a
+public issue. A failed test should be reported as such, not called playable.
+
+Server-side-only test of the same launcher, with no client assets:
+
+```sh
+python3 scripts/lab/solo_playtest.py --engine docker --synthetic-check
+```
+
+This checks genuine upstream generated account provisioning, combined
+listener startup and the pre-created roster on its actual internal RPC.
+It does **not** complete the original client's login handshake or render
+the world. The user must confirm the stock client path. On-screen success
+is still the acceptance criterion. Rollback: stop the launcher; no
+persistent schema migration. Previous verified branch: `277bfb3d465aa4789b937468a7f75fcb95158c87`.

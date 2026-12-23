@@ -51,6 +51,7 @@ class Probe final : public ember::services::CharacterClient {
 	bool done_ = false;
 	bool passed_ = false;
 	std::optional<Arrival> arrival_;
+	bool solo_;
 
 	void finish(bool passed, const char* detail) {
 		if(done_) {
@@ -63,10 +64,10 @@ class Probe final : public ember::services::CharacterClient {
 	}
 
 public:
-	Probe(spark::Server& server, boost::asio::io_context& io)
-		: CharacterClient(server), io_(io) {}
+	Probe(spark::Server& server, boost::asio::io_context& io, bool solo)
+		: CharacterClient(server), io_(io), solo_(solo) {}
 
-	void start() { connect("127.0.0.1", 16011); }
+	void start() { connect("127.0.0.1", solo_ ? 6001 : 16011); }
 
 	void on_link_up(const spark::Link& link) override {
 		rpc::RetrieveT request { .account_id = 9101, .realm_id = 1 };
@@ -82,15 +83,21 @@ public:
 				return;
 			}
 			const auto* row = rows->Get(0);
-			if(row->id() != 9201 || row->account_id() != 9101 || row->realm_id() != 1 || !row->name() || row->name()->str() != "Fixtureton"
-			   || row->level() != 7 || row->race() != 1 || row->class_() != 1) {
+			const auto expected_name = solo_ ? "Emberwalker" : "Fixtureton";
+			const auto expected_level = solo_ ? 1 : 7;
+			const auto expected_map = solo_ ? 0 : fixture_map;
+			const SpawnPosition expected_position = solo_ ?
+				SpawnPosition{-8949.9501953125f, -132.4929962158203f, 83.53119659423828f, 0.f} : fixture_position;
+			if(row->id() != 9201 || row->account_id() != 9101 || row->realm_id() != 1 || !row->name() ||
+			   row->name()->str() != expected_name ||
+			   row->level() != expected_level || row->race() != 1 || row->class_() != 1) {
 				std::cerr << "Fixture identity returned: character=" << row->id()
 				          << ", account=" << row->account_id() << ", realm=" << row->realm_id() << '\n';
 				finish(false, "Returned character did not match the seeded values.");
 				return;
 			}
 			const SpawnPosition position{row->x(), row->y(), row->z(), row->orientation()};
-			if(row->map() != fixture_map || position != fixture_position) {
+			if(row->map() != static_cast<std::uint32_t>(expected_map) || position != expected_position) {
 				finish(false, "Returned spawn location did not match the seeded values.");
 				return;
 			}
@@ -111,7 +118,8 @@ public:
 			character.flags = static_cast<ember::Character::Flags>(row->flags());
 			arrival_ = Arrival{row->id(), static_cast<std::int32_t>(row->map()), position,
 			                   row->race(), row->class_(), row->gender(), row->level(), std::move(character)};
-			finish(true, "Character list returned Fixtureton (level 7) from MySQL.");
+			finish(true, solo_ ? "PASS: combined solo server returned Emberwalker (level 1) at map 0 from MySQL. No login." :
+			       "Character list returned Fixtureton (level 7) from MySQL.");
 		});
 	}
 
@@ -367,19 +375,23 @@ bool replay_arrival(ember::log::Logger& logger, const Arrival& arrival) {
 }
 }
 
-int main() try {
+int main(int argc, char** argv) try {
+	const bool solo = argc == 2 && std::string_view(argv[1]) == "--solo";
+	if(argc != 1 && !solo) {
+		return 1;
+	}
 	ember::log::Logger logger;
 	boost::asio::io_context io(1);
 	std::unique_ptr<Probe> probe;
 	spark::Server server(io, "Ember character-list fixture", "127.0.0.1", 0, logger);
-	probe = std::make_unique<Probe>(server, io);
+	probe = std::make_unique<Probe>(server, io, solo);
 	probe->start();
 	io.run_for(std::chrono::seconds(6));
 	if(!probe->done()) {
 		std::cerr << "Timed out waiting for the character-list RPC.\n";
 	}
 	const auto arrival = probe->arrival();
-	return probe->passed() && arrival && replay_arrival(logger, *arrival) ? 0 : 1;
+	return probe->passed() && arrival && (solo || replay_arrival(logger, *arrival)) ? 0 : 1;
 } catch(const std::exception& e) {
 	std::cerr << "Character-list probe failed: " << e.what() << '\n';
 	return 1;

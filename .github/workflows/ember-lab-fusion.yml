@@ -12,6 +12,8 @@ on:
       - 'src/tools/CMakeLists.txt'
       - 'scripts/lab/test_character_smoke.py'
       - 'scripts/lab/stack_smoke.py'
+      - 'scripts/lab/solo_playtest.py'
+      - 'scripts/lab/test_solo_playtest.py'
       - 'scripts/lab/test_stack_smoke.py'
       - 'src/realm/**'
       - 'src/login/**'
@@ -69,3 +71,5 @@ jobs:
         run: python3 scripts/lab/character_smoke.py --stack
       - name: Boot all six services in one opt-in Fusion process
         run: python3 scripts/lab/character_smoke.py --combined
+      - name: Provision generated solo account and verify host-only playable topology
+        run: python3 scripts/lab/solo_playtest.py --synthetic-check
