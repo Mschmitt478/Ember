@@ -3,7 +3,7 @@ name: Ember lab Fusion smoke
 
 on:
   pull_request:
-    branches: [lab/m0-bootstrap, lab/integration]
+    branches: [lab/m0-bootstrap, lab/integration, lab/m2-position-persistence]
     paths:
       - 'scripts/lab/fusion_smoke.py'
       - 'scripts/lab/test_fusion_smoke.py'

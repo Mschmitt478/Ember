@@ -3,7 +3,7 @@ name: Ember lab fixture preflight
 
 on:
   pull_request:
-    branches: [lab/m0-bootstrap, lab/integration]
+    branches: [lab/m0-bootstrap, lab/integration, lab/m2-position-persistence]
     paths: ['scripts/lab/**', 'src/**/DBCRequired.h', 'sql/mysql/**', '.github/workflows/ember-lab-fixtures.yml']
 
 permissions:

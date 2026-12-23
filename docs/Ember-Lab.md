@@ -13,6 +13,7 @@ This lab targets a single local WoW 1.12.1 (5875) player. `development` is the c
 | M0b | Develop a local-only smoke command that starts Fusion with a disposable database and locally supplied data. | Seed twice from scratch; verify declared service health; time out and clean up safely; show startup logs and separate observed from skipped checks. |
 | M1 | Prove real world entry. | A 5875 client chooses a character, enters a starter area, and the world service owns the player session. A packet, realm-list entry, or placeholder success alone does not pass. |
 | M2 | Persist one player. | Walk, log out, reconnect at the saved position; report failure cleanly when the world handoff fails. |
+| M3 | Independently owned map entities. | Asset-free fixtures observe nearby synthetic entities through the live map service, move away, and retire objects without affecting the player. |
 
 Finish the current ticket before implementing a dependent ticket. The worker may independently build, test and draft one narrow change per run. The author cannot certify their own change: independent review and real checks are required before merge. A run must leave the SHA, commands/results or links to logs, known limitations, and one next action. Two unchanged failures → mark blocked and stop retrying until a relevant input changes. Do not weaken checks, broaden permissions, bypass controls, handle credentials, or deploy to the retro LAN.
 
@@ -636,3 +637,25 @@ checkpoint, advances the in-memory position, then deliberately drops the
 session without either final save. Cold Fusion and MySQL restart must
 restore the periodic checkpoint, not the later unsaved coordinate. This
 models lost session state, not a literal power outage or a client test.
+
+### M3: world entity ownership and spatial observation
+
+This stacked draft starts from the verified M2 server checkpoint
+`cf65622940cd5be73793db2b88b8c1f85f5d61b0`. A map-owned registry of static
+synthetic actors and objects is independent of the player lifetime.
+Its process-local mailbox supports trusted content placement, retirement
+and observation from a live scoped player's authoritative position.
+A query is restricted to the player's current map and finite 0–64 radius;
+results are nearest-first, tie-broken by ID, and limited to 16, with a
+truncation flag. Registry capacity is 128. Missing maps, duplicate or
+invalid IDs, non-finite positions, stale scopes and saturated or closed
+mailboxes are rejected. No client packets, assets, NPC dialogue, combat,
+external API or world-data imports; default worlds contain no added objects.
+
+Replay the isolated `python3 scripts/lab/world_smoke.py --image ember-lab-fusion:local`
+with the exact candidate built. Its real World Service probe places synthetic
+entities, observes proximity, replaces a player owner, retires one entity,
+moves to a different entity and shuts down. The separate CTest probe
+checks cross-map exclusion, stable ordering, capacity and stale ownership.
+Next: an opt-in declarative synthetic scenario loader before any gameplay
+interaction; no original client or asset-dependent testing.

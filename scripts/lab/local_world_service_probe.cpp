@@ -93,13 +93,41 @@ bool exercise(ember::world::Service& world, const boost::program_options::variab
        !expect(mailbox->move_scoped(4242, 9201, end, session), Result::moved)) {
         return false;
     }
+    const WorldEntity marker{8001,4242,{end.x,end.y,end.z},EntityKind::object};
+    const WorldEntity actor{8002,4242,{end.x+1,end.y,end.z},EntityKind::actor};
+    const WorldEntity far{8003,4242,{end.x+30,end.y,end.z},EntityKind::object};
+    if(!expect(mailbox->place_entity(marker), Result::entity_placed) ||
+       !expect(mailbox->place_entity(actor), Result::entity_placed) ||
+       !expect(mailbox->place_entity(far), Result::entity_placed) ||
+       !expect(mailbox->observe_entities(9201,5,other), Result::not_owned)) { return false; }
+    auto observed = mailbox->observe_entities(9201,5,session);
+    if(observed.wait_for(2s) != std::future_status::ready) { return false; }
+    auto near = observed.get();
+    if(near.status != Result::observed || !near.observation ||
+       near.observation->entities != std::vector{marker,actor} || near.observation->truncated) { return false; }
     session.reset();
     if(!stale.expired() ||
        !expect(mailbox->enter_scoped(4242, 9201, end, other), Result::attached) ||
        !expect(mailbox->leave_scoped(9201, stale), Result::not_owned) ||
-       !expect(mailbox->leave_scoped(9201, other), Result::detached)) {
+       !expect(mailbox->observe_entities(9201,5,stale), Result::not_owned) ||
+       !expect(mailbox->retire_entity(marker.id), Result::entity_retired)) {
         return false;
     }
+    auto retained = mailbox->observe_entities(9201,5,other);
+    if(retained.wait_for(2s) != std::future_status::ready) { return false; }
+    auto remaining = retained.get();
+    if(remaining.status != Result::observed || !remaining.observation ||
+       remaining.observation->entities != std::vector{actor} ||
+       !expect(mailbox->move_scoped(4242,9201,{far.position.x,far.position.y,far.position.z,0},other), Result::moved)) {
+        return false;
+    }
+    auto after_move = mailbox->observe_entities(9201,5,other);
+    if(after_move.wait_for(2s) != std::future_status::ready) { return false; }
+    const auto moved_view = after_move.get();
+    if(moved_view.status != Result::observed || !moved_view.observation ||
+       moved_view.observation->entities != std::vector{far} ||
+       !expect(mailbox->leave_scoped(9201,other), Result::detached)) { return false; }
+    std::cout << "PASS: real World Service independently owns synthetic entities; scoped proximity changed with player movement and retirement. No client.\n";
     std::cout << "PASS: real map loop reclaimed disconnected session; duplicate and stale callers refused.\n";
     runner.request_stop();
     runner.join();

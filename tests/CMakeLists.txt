@@ -136,3 +136,8 @@ add_dependencies(${EXECUTABLE_NAME} copy_protogen_test_templates)
 
 install(TARGETS ${EXECUTABLE_NAME} RUNTIME DESTINATION ${CMAKE_INSTALL_PREFIX})
 install(DIRECTORY test_data/ DESTINATION ${CMAKE_INSTALL_PREFIX}/test_data)
+add_executable(world_entity_probe ${CMAKE_SOURCE_DIR}/scripts/lab/world_entity_probe.cpp)
+target_include_directories(world_entity_probe PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(world_entity_probe PRIVATE Threads::Threads)
+add_test(NAME WorldEntityObservation COMMAND world_entity_probe)
+install(TARGETS world_entity_probe RUNTIME DESTINATION ${CMAKE_INSTALL_PREFIX}/tools)

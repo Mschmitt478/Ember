@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "MapEntityState.h"
+
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -44,7 +46,7 @@ public:
 	};
 
 	explicit PlayerState(std::span<const std::int32_t> maps)
-		: maps_(maps.begin(), maps.end()) {}
+		: maps_(maps.begin(), maps.end()), entities_(maps) {}
 
 	[[nodiscard]] AttachResult attach(std::int32_t map_id, std::uint64_t character_id,
 	                                  SpawnPosition position = {}, PlayerScope scope = {}) {
@@ -96,6 +98,22 @@ public:
 		return true;
 	}
 
+	[[nodiscard]] MapEntityState::Placement place_entity(const WorldEntity& entity) { return entities_.place(entity); }
+	[[nodiscard]] bool retire_entity(std::uint64_t id) { return entities_.retire(id); }
+
+	// Only a live scoped owner can observe entities. The map state selects
+	// map and origin from the player's authoritative position, not the caller.
+	[[nodiscard]] std::optional<EntityObservation> observe_entities(std::uint64_t character_id,
+		float radius, PlayerScope scope) const {
+		const auto it = players_.find(character_id);
+		if(it == players_.end() || !scope || !same_scope(it->second.scope, scope) ||
+		   !MapEntityState::valid_radius(radius)) {
+			return std::nullopt;
+		}
+		const auto& position = it->second.position;
+		return entities_.nearby(it->second.map_id, {position.x,position.y,position.z}, radius);
+	}
+
 	[[nodiscard]] std::optional<Player> find(std::uint64_t character_id) const {
 		const auto it = players_.find(character_id);
 		return it == players_.end() ? std::nullopt : std::optional{it->second};
@@ -135,6 +153,7 @@ private:
 
 	std::unordered_set<std::int32_t> maps_;
 	std::unordered_map<std::uint64_t, Player> players_;
+	MapEntityState entities_;
 };
 
 } // map, ember
