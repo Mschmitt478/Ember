@@ -80,6 +80,8 @@ public:
 			const auto* row = rows->Get(0);
 			if(row->id() != 9201 || row->account_id() != 9101 || row->realm_id() != 1 || !row->name() || row->name()->str() != "Fixtureton"
 			   || row->level() != 7 || row->race() != 1 || row->class_() != 1) {
+				std::cerr << "Fixture identity returned: character=" << row->id()
+				          << ", account=" << row->account_id() << ", realm=" << row->realm_id() << '\n';
 				finish(false, "Returned character did not match the seeded values.");
 				return;
 			}
