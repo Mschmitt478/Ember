@@ -9,9 +9,9 @@
 
 #include "../../world/MapPlayerState.h"
 #include <protocol/Deserialise.h>
-#include <generated/types/MovementInfo.h>
 #include <expected>
 #include <optional>
+#include <type_traits>
 
 namespace ember::realm::world_enter {
 
@@ -26,8 +26,8 @@ decode_local_movement(Stream& stream) {
         return std::unexpected(result);
     }
     const auto& info = packet->info;
-    using F = protocol::MovementFlags;
-    constexpr auto unsupported = F::on_transport | F::ontransport | F::flying |
+    using F = std::remove_cvref_t<decltype(info.flags)>;
+    const auto unsupported = F::on_transport | F::ontransport | F::flying |
                                  F::spline_enabled | F::spline_elevation;
     if((info.flags & unsupported) != F::none) {
         return std::nullopt;
