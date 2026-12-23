@@ -478,7 +478,8 @@ bool replay_arrival(ember::log::Logger& logger, const Arrival& arrival,
 	          << "PASS: departure released ownership and re-entry used the captured position; no database save.\n";
 	return true;
 }
-bool save_solo(ember::log::Logger& logger, const Arrival& arrival, const std::shared_ptr<ember::map::LocalPositionWriter>& writer) {
+bool save_solo(ember::log::Logger& logger, const Arrival& arrival, const std::shared_ptr<ember::map::LocalPositionWriter>& writer,
+               bool disconnect) {
     using namespace std::chrono_literals;
     using namespace ember::realm::world_enter;
     using namespace ember::protocol;
@@ -493,22 +494,37 @@ bool save_solo(ember::log::Logger& logger, const Arrival& arrival, const std::sh
     const std::array roster{arrival.character};
     auto selected = select_local_character(roster, arrival.id, 9101, 1);
     if(!selected) { return false; }
-    LocalPlayerEntry local(mailbox, *selected);
+    std::optional<LocalPlayerEntry> local(std::in_place, mailbox, *selected);
     auto deadline = std::chrono::steady_clock::now() + 2s;
-    auto entry = local.poll();
+    auto entry = local->poll();
     while(entry == LocalPlayerEntry::Poll::pending && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(10ms); entry = local.poll();
+        std::this_thread::sleep_for(10ms); entry = local->poll();
     }
     if(entry != LocalPlayerEntry::Poll::ready ||
-       !replay_motion<msg_move_start_forward_c>(local, MovementFlags::mf_forward, solo_saved) ||
-       !replay_motion<msg_move_stop_c>(local, MovementFlags::mf_none, solo_saved)) {
+       !replay_motion<msg_move_start_forward_c>(*local, MovementFlags::mf_forward, solo_saved) ||
+       !replay_motion<msg_move_stop_c>(*local, MovementFlags::mf_none, solo_saved)) {
         return false;
     }
-    local.begin_logout();
+    if(disconnect) {
+        // Submit another unacknowledged coordinate, then release the realm
+        // session. The writer must commit the last observed map position.
+        if(!local->queue_position({solo_saved.x + 10, solo_saved.y, solo_saved.z, solo_saved.orientation})) {
+            return false;
+        }
+        auto save = local->checkpoint_on_disconnect(writer);
+        local.reset();
+        if(!save.valid() || save.wait_for(8s) != std::future_status::ready ||
+           save.get() != ember::map::LocalPositionWriter::Result::saved) {
+            return false;
+        }
+        std::cout << "PASS: disconnected synthetic solo session committed only the last observed map position. No client.\n";
+        return true;
+    }
+    local->begin_logout();
     deadline = std::chrono::steady_clock::now() + 8s;
-    auto logout = local.poll_logout(writer);
+    auto logout = local->poll_logout(writer);
     while(logout == LocalPlayerEntry::Logout::pending && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(10ms); logout = local.poll_logout(writer);
+        std::this_thread::sleep_for(10ms); logout = local->poll_logout(writer);
     }
     if(logout != LocalPlayerEntry::Logout::saved) { return false; }
     std::cout << "PASS: synthetic solo roster moved and committed final location through the production logout helper. No client.\n";
@@ -519,7 +535,8 @@ bool save_solo(ember::log::Logger& logger, const Arrival& arrival, const std::sh
 
 int main(int argc, char** argv) try {
 	const std::string_view mode = argc == 2 ? argv[1] : "";
-	const bool solo_persist = mode == "--solo-persist";
+	const bool solo_disconnect = mode == "--solo-disconnect";
+	const bool solo_persist = mode == "--solo-persist" || solo_disconnect;
     const bool resume_solo = mode == "--solo-resume";
     const bool solo = mode == "--solo" || solo_persist || resume_solo || mode == "--solo-restored";
 	const bool persist = mode == "--persist" || solo_persist;
@@ -565,7 +582,7 @@ int main(int argc, char** argv) try {
     auto dao = ember::dal::character_dao(pool.get());
     auto writer = std::make_shared<ember::map::LocalPositionWriter>(
         [&dao](const auto& checkpoint) { return dao.checkpoint_position(checkpoint); });
-    if(!(solo_persist ? save_solo(logger, *arrival, writer) : replay_arrival(logger, *arrival, writer))) {
+    if(!(solo_persist ? save_solo(logger, *arrival, writer, solo_disconnect) : replay_arrival(logger, *arrival, writer))) {
         return 1;
     }
     writer->close();

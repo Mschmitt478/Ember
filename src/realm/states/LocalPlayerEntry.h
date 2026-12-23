@@ -124,7 +124,7 @@ public:
     }
 
     [[nodiscard]] Motion poll_movement() {
-        if(!spawn_ || !lease_) {
+        if(disconnect_started_ || !spawn_ || !lease_) {
             return Motion::failed;
         }
         if(movement_.valid()) {
@@ -161,7 +161,7 @@ public:
     void begin_logout() { logout_started_ = true; }
 
     [[nodiscard]] Logout poll_logout(const std::shared_ptr<map::LocalPositionWriter>& writer) {
-        if(!logout_started_ || !spawn_ || !lease_ || logout_failed_) {
+        if(!logout_started_ || disconnect_started_ || !spawn_ || !lease_ || logout_failed_) {
             return Logout::failed;
         }
         if(logout_done_) {
@@ -183,14 +183,12 @@ public:
             return Logout::pending;
         }
         if(motion == Motion::failed) {
+            logout_failed_ = true;
             return Logout::failed;
         }
-        const dal::PositionCheckpoint checkpoint{
-            row_.id, row_.account_id, row_.realm_id, row_.map,
-            {row_.position.x, row_.position.y, row_.position.z, row_.orientation},
-            {acknowledged_.x, acknowledged_.y, acknowledged_.z, acknowledged_.orientation}
-        };
+        const auto checkpoint = position_checkpoint();
         if(!checkpoint.valid()) {
+            logout_failed_ = true;
             return Logout::failed;
         }
         if(checkpoint.before == checkpoint.after) {
@@ -198,10 +196,34 @@ public:
             return Logout::saved;
         }
         if(!writer) {
+            logout_failed_ = true;
             return Logout::failed;
         }
         save_ = writer->submit(checkpoint, lease_);
         return Logout::pending;
+    }
+
+    // A transport/session exit cannot wait for another map tick or database
+    // response on the realm executor. Save only the last acknowledgment
+    // already observed by this owner, not queued or in-flight coordinates.
+    // An explicit logout write already submitted keeps its own lease and
+    // must never be submitted again. This is best effort, not crash recovery.
+    [[nodiscard]] std::future<map::LocalPositionWriter::Result> checkpoint_on_disconnect(
+        const std::shared_ptr<map::LocalPositionWriter>& writer) {
+        if(disconnect_started_) {
+            return {};
+        }
+        disconnect_started_ = true;
+        logout_started_ = true;
+        queued_.reset();
+        if(!spawn_ || !lease_ || logout_done_ || logout_failed_ || save_.valid() || !writer) {
+            return {};
+        }
+        const auto checkpoint = position_checkpoint();
+        if(!checkpoint.valid() || checkpoint.before == checkpoint.after) {
+            return {};
+        }
+        return writer->submit(checkpoint, lease_);
     }
 
     std::uint64_t accepted_moves() const { return accepted_moves_; }
@@ -214,6 +236,12 @@ public:
     }
 
 private:
+    dal::PositionCheckpoint position_checkpoint() const {
+        return {row_.id, row_.account_id, row_.realm_id, row_.map,
+                {row_.position.x, row_.position.y, row_.position.z, row_.orientation},
+                {acknowledged_.x, acknowledged_.y, acknowledged_.z, acknowledged_.orientation}};
+    }
+
     std::shared_ptr<map::PlayerHandoff> mailbox_;
     Character row_;
     std::shared_ptr<const map::PlayerLease> lease_;
@@ -224,6 +252,7 @@ private:
     std::chrono::steady_clock::time_point movement_deadline_{};
     map::SpawnPosition acknowledged_{};
     std::uint64_t accepted_moves_ = 0;
+    bool disconnect_started_ = false;
     bool logout_started_ = false;
     bool logout_done_ = false;
     bool logout_failed_ = false;

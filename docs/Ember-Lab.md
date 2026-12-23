@@ -548,10 +548,8 @@ wrong-identity/stale/invalid writes, fully stops Fusion, restarts the actual
 Character Service against that same database and retrieves the saved
 roster position. It is not an original-client test. The user-facing check
 is to walk to a distinct location, log out normally, reselect Emberwalker,
-and check the saved location. A forced disconnect before committing
-logout can still lose movement; restarting the entire existing disposable
-launcher creates a fresh database by design. Persistent opt-in local
-database lifecycle and abrupt disconnect checkpoints are separate M2 work.
+and check the saved location. A forced disconnect can still lose unacknowledged movement; restarting the
+entire default disposable launcher creates a fresh database by design.
 
 ### M2: opt-in durable local realm
 
@@ -579,10 +577,30 @@ The launcher refuses arbitrary, incomplete, missing, mismatched or busy
 state instead of silently starting over.
 
 Use `python3 scripts/lab/solo_playtest.py --persistent-check` with a built
-image and local MySQL image to exercise a separate, temporary, synthetic
-realm: live character roster, map movement and production logout save,
-clean stop of both services and MySQL, fresh containers using the retained
-volume, and exact saved position retrieved via the new live roster. The
-fixture removes only its own uniquely labelled generated volume. No game
-client or assets are used. A hard crash before a confirmed logout is not
-yet a durable game-world checkpoint.
+image and local MySQL image to exercise two separate temporary synthetic
+realms: live character roster, map movement and production logout or
+session-disconnect save, clean stop of both services and MySQL, fresh
+containers using the retained volume, and exact saved position retrieved
+via the new live roster. Each fixture removes only its own uniquely labelled
+generated volume. No proprietary client or assets are used.
+
+### M2: best-effort disconnect checkpoint
+
+An ordinary session teardown now submits the last *observed* map
+acknowledgment, not queued or unobserved movement. The realm executor does
+not wait for the database. The writer retains the previous ownership lease
+through the conditional write and rejects overlapping owners while held;
+no duplicate write occurs if explicit logout already submitted one or
+failed. The same scoped CAS prevents stale writes. A reconnect that races
+an unfinished save may need to retry with a fresh roster (the map lease
+alone does not validate an already-fetched roster snapshot). Queue refusal,
+writer errors, service loss or a hard process crash can lose the latest
+position; do not treat this as guaranteed crash recovery. Explicit logout
+remains the reliable way to wait for a confirmed save.
+
+The synthetic `--persistent-check` repeats the cold-start restore path
+with a distinct disconnect fixture and a deliberately unacknowledged
+next position. The standalone probe also holds the backend write open,
+rejects a replacement owner until it completes, and verifies no duplicate
+submission. This does not establish network-client behavior or legal
+permission to use any proprietary software.

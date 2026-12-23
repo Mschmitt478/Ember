@@ -112,8 +112,17 @@ void Service::initialise(const opts::variables_map& args) {
 	ctx->character_dao = std::make_unique<decltype(character_dao)>(std::move(character_dao));
 	if(local_world_) {
 		auto writer = std::make_shared<map::LocalPositionWriter>(
-			[dao = ctx->character_dao.get()](const dal::PositionCheckpoint& checkpoint) {
-				return dao->checkpoint_position(checkpoint);
+			[dao = ctx->character_dao.get(), &log = logger](const dal::PositionCheckpoint& checkpoint) {
+				try {
+					const bool saved = dao->checkpoint_position(checkpoint);
+					if(!saved) {
+						SLOG_WARN(log, "Local character position not committed for {}", checkpoint.character_id);
+					}
+					return saved;
+				} catch(...) {
+					SLOG_ERROR(log, "Local character position write failed for {}", checkpoint.character_id);
+					throw;
+				}
 			});
 		ctx->local_position_writer = local_world_->publish_writer(std::move(writer));
 		if(!ctx->local_position_writer) {

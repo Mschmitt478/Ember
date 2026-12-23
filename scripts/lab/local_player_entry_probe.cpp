@@ -152,6 +152,7 @@ int main() {
                 recorded.after == dal::CharacterPosition{15.5f,-30.25f,56.75f,2.f},
                 "scoped checkpoint matches the authoritative map acknowledgment");
         require(entry.poll_logout(writer) == Logout::pending, "not logged out while DB blocked");
+        require(!entry.checkpoint_on_disconnect(writer).valid(), "in-flight logout is not resubmitted");
     }
     map::tick_players(state, *mailbox);
     require(state.find(row.id).has_value(), "disconnected pending save retains map lease");
@@ -187,11 +188,56 @@ int main() {
         } while(result == Logout::pending && std::chrono::steady_clock::now() < deadline);
         require(result == Logout::failed && entry.poll_logout(conflicting_writer) == Logout::failed,
                 "failed DB result never announces successful logout or retries");
+        require(!entry.checkpoint_on_disconnect(conflicting_writer).valid(), "failed logout is not retried on disconnect");
     }
     conflicting_writer->close();
     map::tick_players(state, *mailbox);
     require(!state.find(row.id), "failed save allows clean session release");
     std::cout << "PASS: explicit logout drains queued movement, waits for save result, refuses stale owner and reports conflict.\n";
+    // Unexpected disconnection saves the acknowledged position only; the
+    // queued next coordinate must not be written before map acknowledgment.
+    std::promise<void> disconnect_started, release_disconnect;
+    auto disconnect_entered = disconnect_started.get_future();
+    auto disconnect_proceed = release_disconnect.get_future();
+    dal::PositionCheckpoint disconnected{};
+    auto disconnect_writer = std::make_shared<map::LocalPositionWriter>([&](const auto& checkpoint) {
+        disconnected = checkpoint;
+        disconnect_started.set_value();
+        disconnect_proceed.wait();
+        return true;
+    });
+    std::future<map::LocalPositionWriter::Result> disconnected_save;
+    {
+        LocalPlayerEntry entry(mailbox, row);
+        map::tick_players(state, *mailbox);
+        require(entry.poll() == Poll::ready, "disconnect fixture admitted");
+        require(entry.queue_position({19,-29,57,2}) && entry.poll_movement() == Motion::pending,
+                "disconnect fixture motion submitted");
+        map::tick_players(state, *mailbox);
+        require(entry.poll_movement() == Motion::idle, "disconnect fixture motion acknowledged");
+        require(entry.queue_position({99,99,99,0}) && entry.poll_movement() == Motion::pending,
+                "unacknowledged movement not yet applied");
+        disconnected_save = entry.checkpoint_on_disconnect(disconnect_writer);
+        require(disconnected_save.valid(), "disconnect schedules a write");
+        require(!entry.checkpoint_on_disconnect(disconnect_writer).valid(), "no duplicate disconnect write");
+        require(!entry.queue_position({5,5,5,0}), "disconnect freezes input");
+        require(disconnect_entered.wait_for(2s) == std::future_status::ready, "disconnect backend invoked");
+        require(disconnected.before == dal::CharacterPosition{12.5f,-34.25f,56.75f,1.25f} &&
+                disconnected.after == dal::CharacterPosition{19,-29,57,2},
+                "disconnect writes last observed acknowledgment only");
+    }
+    {
+        LocalPlayerEntry replacement(mailbox, row);
+        map::tick_players(state, *mailbox);
+        require(replacement.poll() == Poll::failed, "replacement blocked by disconnect write lease");
+    }
+    release_disconnect.set_value();
+    require(disconnected_save.wait_for(2s) == std::future_status::ready &&
+            disconnected_save.get() == map::LocalPositionWriter::Result::saved, "disconnect checkpoint committed");
+    disconnect_writer->close();
+    map::tick_players(state, *mailbox);
+    require(!state.find(row.id), "disconnect write releases owner");
+    std::cout << "PASS: disconnect checkpoints only observed movement, fences replacement during write, and releases ownership.\n";
     auto absent = row;
     absent.map = 4243;
     LocalPlayerEntry missing(mailbox, absent);

@@ -919,7 +919,18 @@ void handle_event(ClientContext& ctx, const Event& event) {
 void exit(ClientContext& ctx) {
 	if(ctx.local_world) {
 		ctx.cancel_timer();
-		std::get<Context>(ctx.state_ctx).local_entry.reset();
+		auto& state = std::get<Context>(ctx.state_ctx);
+		if(state.local_entry && (state.state == State::entered || state.state == State::saving_position) &&
+		   state.local_entry->bound_to(ctx.local_world->acquire())) {
+			// Never block session teardown. The character writer owns the save
+			// lease and logs backend failures; this only queues work.
+			auto save = state.local_entry->checkpoint_on_disconnect(ctx.local_world->acquire_writer());
+			if(save.valid() && save.wait_for(std::chrono::seconds(0)) == std::future_status::ready &&
+			   save.get() != map::LocalPositionWriter::Result::saved) {
+				LOG_ERROR(ctx.logger, "Local disconnect checkpoint refused for character {}", state.character_id);
+			}
+		}
+		state.local_entry.reset();
 	}
 }
 
