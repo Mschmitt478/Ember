@@ -20,6 +20,7 @@ enum class EventType {
 	char_enum_response,
 	char_rename_response,
 	player_login,
+	player_login_roster,
 	timer_expired,
 	interval_timer_fire,
 	kick_self,

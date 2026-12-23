@@ -265,7 +265,7 @@ void Service::initialise(const opts::variables_map& args) try {
 
 	ClientContextBuilder ctx_builder(
 		*ctx->config_store, *ctx->dispatcher, *ctx->queue, *ctx->rpc_account,
-		*ctx->rpc_character, *ctx->rpc_realm, rate_limit_opts, logger
+		*ctx->rpc_character, *ctx->rpc_realm, rate_limit_opts, logger, local_world_
 	);
 
 	ClientConnectionBuilder cc_builder(*ctx->alloc_provider, *ctx->dispatcher, logger);

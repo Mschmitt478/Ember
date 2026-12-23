@@ -12,6 +12,10 @@
 #include "../ClientConnection.h"
 #include "../ConnectionCork.h"
 #include "../RealmQueue.h"
+#include "../CharacterClient.h"
+#include "../ConfigStore.h"
+#include "../EventDispatcher.h"
+#include "../Events.h"
 #include <commands/Utility.h>
 #include <logger/CommandSink.h>
 #include <protocol/Deserialise.h>
@@ -87,20 +91,15 @@ std::uint32_t get_time() {
 	return tm_now.tm_min + hour + dow + day + month + year;
 }
 
-void initiate_player_login(ClientContext& ctx, const PlayerLogin& event) {
+void send_initial_world(ClientContext& ctx, const protocol::server::PlayerSpawn& spawn, bool local) {
 	ConnectionCork cork(ctx.connection()); // just a basic mechanism test
 
-    auto& state_ctx = std::get<Context>(ctx.state_ctx);
-    state_ctx.character_id = event.character_id_;
+	if(!local) {
+		protocol::smsg_trigger_cinematic cinematic;
+		cinematic->sequence_id = 84; // legacy demonstration
+		ctx.send(cinematic);
+	}
 
-	protocol::smsg_trigger_cinematic cinematic;
-	cinematic->sequence_id = 84; // temp
-	ctx.send(cinematic);
-
-	// The existing demonstration path does not establish world ownership.
-	// Keep its legacy identity, but use one snapshot for both initial
-	// location and self-create instead of sending two different positions.
-	const auto& spawn = protocol::server::prototype_player;
 	protocol::smsg_login_verify_world verify_world;
 	if(!protocol::server::populate_login_verify(verify_world.payload, spawn)) {
 		return;
@@ -132,10 +131,101 @@ void initiate_player_login(ClientContext& ctx, const PlayerLogin& event) {
 	protocol::smsg_messagechat motd;
 	motd->language = 0;
 	motd->type = protocol::ChatType::system;
-	motd->message = "Welcome to a hacked together Ember test.";
+	motd->message = local ? "Welcome to Ember solo research." : "Welcome to a hacked together Ember test.";
 	motd->player_guid = 0;
 	motd->player_tag = protocol::PlayerChatTag::tag_none;
 	ctx.send(motd);
+}
+
+// Only the opt-in local profile follows this path. The account and realm
+// are taken from the existing client session, not supplied by the packet.
+void local_entry_failed(ClientContext& ctx) {
+	auto& state = std::get<Context>(ctx.state_ctx);
+	state.local_entry.reset();
+	protocol::smsg_character_login_failed response;
+	response->result = protocol::Result::char_login_no_world;
+	ctx.send(response);
+	ctx.state_update(ClientState::cs_character_list);
+}
+
+void initiate_player_login(ClientContext& ctx, const PlayerLogin& event) {
+	auto& state = std::get<Context>(ctx.state_ctx);
+	if(!ctx.local_world) {
+		state.character_id = event.character_id_;
+		send_initial_world(ctx, protocol::server::prototype_player, false);
+		return;
+	}
+	if(state.state != State::initiated) {
+		return;
+	}
+	if(!ctx.account || !event.character_id_ || !ctx.local_world->acquire()) {
+		local_entry_failed(ctx);
+		return;
+	}
+	state.character_id = event.character_id_;
+	state.attempt = ++ctx.local_login_attempt;
+	state.state = State::waiting_roster;
+	state.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	const auto ident = ctx.handler().ident();
+	const auto attempt = state.attempt;
+	const auto& dispatcher = ctx.dispatcher;
+	ctx.character_rpc.retrieve_characters(ctx.account->id,
+		[dispatcher, ident, attempt](auto status, auto characters) {
+			dispatcher.post(ident, PlayerLoginRoster(attempt, status, std::move(characters)));
+		});
+	ctx.start_timer(std::chrono::milliseconds(50));
+}
+
+void local_roster_ready(ClientContext& ctx, const PlayerLoginRoster& result) {
+	auto& state = std::get<Context>(ctx.state_ctx);
+	if(!ctx.local_world || state.state != State::waiting_roster || state.attempt != result.attempt) {
+		return;
+	}
+	if(!ctx.account || result.status != rpc::Character::Status::ok ||
+	   std::chrono::steady_clock::now() >= state.deadline) {
+		local_entry_failed(ctx);
+		return;
+	}
+	const auto realm_id = ctx.cfg_store.config().realm.id;
+	auto selected = select_local_character(result.characters, state.character_id, ctx.account->id, realm_id);
+	auto mailbox = ctx.local_world->acquire();
+	if(!selected || !mailbox) {
+		local_entry_failed(ctx);
+		return;
+	}
+	state.local_entry.emplace(std::move(mailbox), std::move(*selected));
+	state.state = State::waiting_world;
+}
+
+void poll_local_entry(ClientContext& ctx) {
+	auto& state = std::get<Context>(ctx.state_ctx);
+	if(!ctx.local_world || (state.state != State::waiting_roster && state.state != State::waiting_world)) {
+		return;
+	}
+	if(std::chrono::steady_clock::now() >= state.deadline) {
+		local_entry_failed(ctx);
+		return;
+	}
+	if(state.local_entry) {
+		if(!state.local_entry->bound_to(ctx.local_world->acquire())) {
+			local_entry_failed(ctx);
+			return;
+		}
+		using Poll = LocalPlayerEntry::Poll;
+		switch(state.local_entry->poll()) {
+			case Poll::failed:
+				local_entry_failed(ctx);
+				return;
+			case Poll::ready:
+				state.state = State::entered;
+				send_initial_world(ctx, state.local_entry->spawn(), true);
+				LOG_INFO(ctx.logger, "Local world entry acknowledged for character {}", state.character_id);
+				return;
+			case Poll::pending:
+				break;
+		}
+	}
+	ctx.start_timer(std::chrono::milliseconds(50));
 }
 
 void enter(ClientContext& ctx) {
@@ -150,7 +240,19 @@ void handle_name_query(ClientContext& ctx) {
 	}
 
 	protocol::smsg_name_query_response response{};
-	response->name = "Chaosvex";
+	if(ctx.local_world) {
+		const auto& state = std::get<Context>(ctx.state_ctx);
+		if(!state.local_entry || packet->guid != state.character_id) {
+			return;
+		}
+		const auto& character = state.local_entry->character();
+		response->name = character.name;
+		response->race = character.race;
+		response->gender = character.gender;
+		response->class_ = character.class_;
+	} else {
+		response->name = "Chaosvex";
+	}
 	response->guid = packet->guid;
 	ctx.send(response);
 }
@@ -507,6 +609,18 @@ void handle_move_set_raw_position(ClientContext& ctx) {
 void handle_packet(ClientContext& ctx, protocol::ClientOpcode opcode) {
 	using enum protocol::ClientOpcode;
 
+	if(ctx.local_world) {
+		const auto& state = std::get<Context>(ctx.state_ctx);
+		if(state.state != State::entered) {
+			return; // no ordinary game packets until map acknowledgment
+		}
+		// The legacy test console/chat/teleport are not part of solo entry.
+		if(opcode == cmsg_messagechat || opcode == cmsg_world_teleport ||
+		   opcode == cmsg_move_set_raw_position || opcode == cmsg_move_time_skipped) {
+			return;
+		}
+	}
+
 	switch(opcode) {
 		case cmsg_name_query:
 			handle_name_query(ctx);
@@ -627,11 +741,21 @@ void handle_event(ClientContext& ctx, const Event& event) {
         case player_login:
             initiate_player_login(ctx, event.as<PlayerLogin>());
             break;
+		case player_login_roster:
+			local_roster_ready(ctx, event.as<PlayerLoginRoster>());
+			break;
+		case timer_expired:
+			poll_local_entry(ctx);
+			break;
 		case system_message:
-			system_msg(ctx, event.as<SystemMessage>());
+			if(!ctx.local_world || std::get<Context>(ctx.state_ctx).state == State::entered) {
+				system_msg(ctx, event.as<SystemMessage>());
+			}
 			break;
 		case log_redirect:
-			log_msg(ctx, event.as<LogRedirect>());
+			if(!ctx.local_world) {
+				log_msg(ctx, event.as<LogRedirect>());
+			}
 			break;
         default:
             break;
@@ -639,7 +763,10 @@ void handle_event(ClientContext& ctx, const Event& event) {
 }
 
 void exit(ClientContext& ctx) {
-	// nothing to do
+	if(ctx.local_world) {
+		ctx.cancel_timer();
+		std::get<Context>(ctx.state_ctx).local_entry.reset();
+	}
 }
 
 } // world_enter, realm, ember

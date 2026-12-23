@@ -8,17 +8,23 @@
 
 #pragma once
 
+#include "LocalPlayerEntry.h"
+#include <chrono>
 #include <cstdint>
+#include <optional>
 
 namespace ember::realm::world_enter {
 
 enum class State {
-	initiated
+	initiated, waiting_roster, waiting_world, entered
 };
 
 struct Context {
 	State state { State::initiated };
 	std::uint64_t character_id {};
+	std::uint64_t attempt {};
+	std::chrono::steady_clock::time_point deadline {};
+	std::optional<LocalPlayerEntry> local_entry;
 };
 
 } // world_enter, realm, ember

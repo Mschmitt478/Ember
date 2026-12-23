@@ -336,3 +336,37 @@ real World Services. Next: connect the already authenticated character
 selection to the local mailbox and use the returned snapshot for the
 initial world packets. Not a client playtest or durable save.
 Rollback: `27c8aaef485bfe3f8b1e7fa696872e241aa5403a`.
+
+### Select a real roster character before world entry
+
+With the optional local-world Fusion bridge enabled, the Realm Gateway
+now passes the bridge to its ordinary client context. The existing
+authenticated character-selection state requests a fresh roster using its
+already-established account and configured realm. A per-attempt event
+correlates the reply; the selected row is checked against the current
+account and realm, and the map must acknowledge its scoped entry before
+the initial world packets are sent. A five-second deadline, disconnect,
+unserved map, stale response or duplicate holder cannot leave a stranded
+map owner. No new login or authentication method is introduced. Default
+off preserves the original demonstration path.
+
+The narrow prototype accepts a living, unlocked human warrior, with
+placeholder health/faction and male/female display. The roster helper
+preserves the actual ID, level, name, map and spawn. The legacy test
+console/chat/teleport are not used in the local profile. The helper has
+its own CTest, and the existing live database-roster fixture runs that
+same production helper against the actual map loop and serializes initial
+world packets before continuing the previous movement/departure tests.
+
+```sh
+c++ -std=c++23 -pthread -Wall -Wextra -Werror -pedantic \
+  -Isrc -Isrc/libs/shared -Isrc/libs/protocol/include \
+  scripts/lab/local_player_entry_probe.cpp -o /tmp/ember-local-entry
+/tmp/ember-local-entry
+```
+
+This is a server-side gameplay entry path. The fixture has no valid login
+credentials and does not drive the Realm Gateway from a client. The
+remaining integrated prerequisites are single-process startup ordering,
+ordinary movement packets, real client data and a legitimate test account.
+Not a ready playtest. Rollback: `e562bf6851c1c6a85b2d423587d544b56d8d9213`.

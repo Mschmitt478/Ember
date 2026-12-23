@@ -5,6 +5,7 @@
  */
 
 #include <CharacterClientStub.h>
+#include <realm/states/LocalPlayerEntry.h>
 #include <world/MapPlayerHandoff.h>
 #include <world/MapRunner.h>
 #include <protocol/server/UpdateObject.h>
@@ -38,6 +39,7 @@ struct Arrival {
 	std::int32_t map_id;
 	SpawnPosition position;
 	std::uint8_t race, class_id, gender, level;
+	ember::Character character;
 };
 
 class Probe final : public ember::services::CharacterClient {
@@ -76,7 +78,7 @@ public:
 				return;
 			}
 			const auto* row = rows->Get(0);
-			if(row->id() != 9201 || !row->name() || row->name()->str() != "Fixtureton"
+			if(row->id() != 9201 || row->account_id() != 9101 || row->realm_id() != 1 || !row->name() || row->name()->str() != "Fixtureton"
 			   || row->level() != 7 || row->race() != 1 || row->class_() != 1) {
 				finish(false, "Returned character did not match the seeded values.");
 				return;
@@ -88,8 +90,21 @@ public:
 			}
 			// Copy before the response buffer is released. No map work runs
 			// in this network callback.
+			ember::Character character{};
+			character.id = row->id();
+			character.name = row->name()->str();
+			character.account_id = row->account_id();
+			character.realm_id = row->realm_id();
+			character.map = row->map();
+			character.position = {row->x(), row->y(), row->z()};
+			character.orientation = row->orientation();
+			character.race = row->race();
+			character.class_ = row->class_();
+			character.gender = row->gender();
+			character.level = row->level();
+			character.flags = static_cast<ember::Character::Flags>(row->flags());
 			arrival_ = Arrival{row->id(), static_cast<std::int32_t>(row->map()), position,
-			                   row->race(), row->class_(), row->gender(), row->level()};
+			                   row->race(), row->class_(), row->gender(), row->level(), std::move(character)};
 			finish(true, "Character list returned Fixtureton (level 7) from MySQL.");
 		});
 	}
@@ -171,11 +186,11 @@ bool replay_arrival(ember::log::Logger& logger, const Arrival& arrival) {
 	using Result = PlayerHandoff::Result;
 	constexpr std::array maps{fixture_map};
 	PlayerState players(maps);
-	PlayerHandoff handoff;
+	auto handoff = std::make_shared<PlayerHandoff>();
 	std::atomic_bool stop(false);
 	std::jthread runner([&](std::stop_token token) {
 		std::stop_callback on_stop(token, [&] { stop.store(true, std::memory_order_relaxed); });
-		ember::map::run(logger, stop, players, handoff);
+		ember::map::run(logger, stop, players, *handoff);
 	});
 	const auto expect = [](std::future<PlayerHandoff::Reply> reply, Result result) {
 		return reply.wait_for(2s) == std::future_status::ready && reply.get().status == result;
@@ -183,14 +198,14 @@ bool replay_arrival(ember::log::Logger& logger, const Arrival& arrival) {
 
 	const auto bad_position = SpawnPosition{std::numeric_limits<float>::quiet_NaN(), 0, 0, 0};
 	const bool accepted =
-		expect(handoff.enter(arrival.map_id, arrival.id, arrival.position), Result::attached) &&
-		expect(handoff.enter(arrival.map_id, arrival.id, {}), Result::already_owned) &&
-		expect(handoff.enter(arrival.map_id, arrival.id + 1, bad_position), Result::invalid_position) &&
-		expect(handoff.enter(arrival.map_id + 1, arrival.id + 2, arrival.position), Result::unknown_map);
+		expect(handoff->enter(arrival.map_id, arrival.id, arrival.position), Result::attached) &&
+		expect(handoff->enter(arrival.map_id, arrival.id, {}), Result::already_owned) &&
+		expect(handoff->enter(arrival.map_id, arrival.id + 1, bad_position), Result::invalid_position) &&
+		expect(handoff->enter(arrival.map_id + 1, arrival.id + 2, arrival.position), Result::unknown_map);
 
 	// The first leave snapshots the exact original location on the owning
 	// thread. Re-enter, update the same map, and capture the final state.
-	auto first_leave = handoff.leave(arrival.id);
+	auto first_leave = handoff->leave(arrival.id);
 	if(first_leave.wait_for(2s) != std::future_status::ready) {
 		std::cerr << "Timed out waiting for initial departure.\n";
 		return false;
@@ -207,15 +222,53 @@ bool replay_arrival(ember::log::Logger& logger, const Arrival& arrival) {
 	          << initial.departure->position.z << "), orientation " << initial.departure->position.orientation << ".\n"
 	          << "PASS: DB-backed spawn reached the real map runner; duplicate and invalid arrivals refused.\n";
 
+	// Use the exact production realm helper with a copy of the genuine
+	// database roster row. It waits asynchronously for the running map.
+	using namespace ember::realm::world_enter;
+	const std::array roster{arrival.character};
+	auto selected = select_local_character(roster, arrival.id, 9101, 1);
+	if(!selected || select_local_character(roster, arrival.id, 9102, 1)) {
+		return false;
+	}
+	{
+		LocalPlayerEntry local(handoff, *selected);
+		const auto deadline = std::chrono::steady_clock::now() + 2s;
+		auto status = local.poll();
+		while(status == LocalPlayerEntry::Poll::pending && std::chrono::steady_clock::now() < deadline) {
+			std::this_thread::sleep_for(10ms);
+			status = local.poll();
+		}
+		if(status != LocalPlayerEntry::Poll::ready) {
+			return false;
+		}
+		const auto& spawn = local.spawn();
+		ember::protocol::smsg_login_verify_world verify;
+		ember::protocol::smsg_create_player_object create;
+		create->player = spawn;
+		if(spawn.guid != arrival.id || spawn.map != static_cast<std::uint32_t>(arrival.map_id) ||
+		   spawn.x != arrival.position.x || spawn.y != arrival.position.y || spawn.z != arrival.position.z ||
+		   spawn.orientation != arrival.position.orientation || spawn.level != arrival.level ||
+		   !ember::protocol::server::populate_login_verify(verify.payload, spawn)) {
+			return false;
+		}
+		std::vector<std::uint8_t> bytes;
+		spark::io::BufferAdaptor buffer(bytes);
+		spark::io::BinaryStream stream(buffer, spark::io::endian::little);
+		if(!verify->write_to_stream(stream) || !create->write_to_stream(stream) || bytes.size() != 152) {
+			return false;
+		}
+		std::cout << "PASS: production realm entry helper used the live roster and map acknowledgment to encode initial packets. No client login.\n";
+	}
+
 	constexpr SpawnPosition destination{15.5f, -30.25f, 56.75f, 2.0f};
-	if(!expect(handoff.enter(arrival.map_id, arrival.id, initial.departure->position), Result::attached) ||
-	   !expect(handoff.move(arrival.map_id, arrival.id, destination), Result::moved) ||
-	   !expect(handoff.move(arrival.map_id + 1, arrival.id, {}), Result::wrong_map) ||
-	   !expect(handoff.move(arrival.map_id, arrival.id, bad_position), Result::invalid_position)) {
+	if(!expect(handoff->enter(arrival.map_id, arrival.id, initial.departure->position), Result::attached) ||
+	   !expect(handoff->move(arrival.map_id, arrival.id, destination), Result::moved) ||
+	   !expect(handoff->move(arrival.map_id + 1, arrival.id, {}), Result::wrong_map) ||
+	   !expect(handoff->move(arrival.map_id, arrival.id, bad_position), Result::invalid_position)) {
 		std::cerr << "Position update or rejection failed.\n";
 		return false;
 	}
-	auto leave = handoff.leave(arrival.id);
+	auto leave = handoff->leave(arrival.id);
 	if(leave.wait_for(2s) != std::future_status::ready) {
 		std::cerr << "Timed out waiting for departure snapshot.\n";
 		return false;
@@ -223,12 +276,12 @@ bool replay_arrival(ember::log::Logger& logger, const Arrival& arrival) {
 	const auto departed = leave.get();
 	if(departed.status != Result::detached || !departed.departure ||
 	   departed.departure->map_id != arrival.map_id || departed.departure->position != destination ||
-	   !expect(handoff.move(arrival.map_id, arrival.id, {}), Result::not_owned) ||
-	   !expect(handoff.leave(arrival.id), Result::not_owned)) {
+	   !expect(handoff->move(arrival.map_id, arrival.id, {}), Result::not_owned) ||
+	   !expect(handoff->leave(arrival.id), Result::not_owned)) {
 		std::cerr << "Departure did not preserve the final position and release ownership.\n";
 		return false;
 	}
-	if(!expect(handoff.enter(departed.departure->map_id, arrival.id, departed.departure->position),
+	if(!expect(handoff->enter(departed.departure->map_id, arrival.id, departed.departure->position),
 	           Result::attached)) {
 		std::cerr << "Re-entry from the in-memory departure snapshot failed.\n";
 		return false;

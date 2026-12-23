@@ -92,6 +92,14 @@ add_test(NAME WorldPlayerSession COMMAND world_session_probe)
 set_tests_properties(WorldPlayerSession PROPERTIES TIMEOUT 15)
 install(TARGETS world_session_probe RUNTIME DESTINATION ${CMAKE_INSTALL_PREFIX}/tools)
 
+add_executable(local_player_entry_probe ${CMAKE_SOURCE_DIR}/scripts/lab/local_player_entry_probe.cpp)
+target_include_directories(local_player_entry_probe PRIVATE ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/src/libs/shared ${CMAKE_SOURCE_DIR}/src/libs/protocol/include)
+target_link_libraries(local_player_entry_probe PRIVATE Threads::Threads)
+add_test(NAME LocalPlayerEntry COMMAND local_player_entry_probe)
+set_tests_properties(LocalPlayerEntry PROPERTIES TIMEOUT 15)
+install(TARGETS local_player_entry_probe RUNTIME DESTINATION ${CMAKE_INSTALL_PREFIX}/tools)
+
 add_custom_command(TARGET ${EXECUTABLE_NAME} PRE_BUILD
                    COMMAND ${CMAKE_COMMAND} -E copy_directory
                    ${CMAKE_SOURCE_DIR}/tests/test_data ${CMAKE_CURRENT_BINARY_DIR}/test_data)
