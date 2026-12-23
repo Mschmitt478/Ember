@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Boot the existing six Ember Fusion services in dependency order on loopback."""
 from pathlib import Path
 import configparser

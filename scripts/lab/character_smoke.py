@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Boot Fusion discovery + character services with disposable MySQL and no game assets."""
 import argparse
 import os

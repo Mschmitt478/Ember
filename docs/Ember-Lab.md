@@ -1,3 +1,6 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+
+See [independent fork, licensing and contribution boundaries](Fork-Compliance.md) for the lab compliance gate.
 # Ember lab: operating guide
 
 This lab targets a single local WoW 1.12.1 (5875) player. `development` is the clean upstream mirror. `lab/integration` is the lab baseline. Work goes into draft pull requests from `lab/*` branches against `lab/integration`, never straight onto either baseline.

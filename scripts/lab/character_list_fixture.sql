@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MPL-2.0
 -- Synthetic rows only. The account exists for the character foreign key;
 -- login is disabled, and these placeholders are not an account credential.
 INSERT INTO users (id, username, s, v, email)

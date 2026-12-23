@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Private, opt-in durable database state for the isolated solo lab.
 
 A named volume is created only for a new manifest, with a unique label.

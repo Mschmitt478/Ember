@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Seed and verify Ember's own MySQL schemas in an isolated, disposable container."""
 import argparse
 import os

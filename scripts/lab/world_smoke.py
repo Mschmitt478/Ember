@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Run the real Fusion world loop and reject an unknown map, without client data."""
 
 import argparse

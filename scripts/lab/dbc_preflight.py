@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Read-only DBC fixture preflight for Ember's local Fusion lab."""
 import argparse
 import re

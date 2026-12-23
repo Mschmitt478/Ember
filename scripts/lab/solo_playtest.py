@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Start a disposable 5875 solo realm on host loopback, from locally owned data.
 
 Normal mode never downloads game assets or writes an existing database.
