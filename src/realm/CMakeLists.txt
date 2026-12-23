@@ -48,6 +48,7 @@ set(LIBRARY_HDR
     states/WorldEnter.h
     states/WorldEnterContext.h
     states/LocalPlayerEntry.h
+    states/LocalMovement.h
     states/StateFwdDecl.h
     packet_log/PacketLogger.h
     packet_log/PacketSink.h

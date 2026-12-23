@@ -7,6 +7,7 @@
  */
 
 #include "WorldEnter.h"
+#include "LocalMovement.h"
 #include "../ClientContext.h"
 #include "../ClientHandler.h"
 #include "../ClientConnection.h"
@@ -38,6 +39,29 @@
 #include <protocol/client/QueryNextMailTime.h>
 #include <protocol/client/ZoneUpdate.h>
 #include <protocol/client/MoveSetFacing.h>
+#include <protocol/client/MoveStartForward.h>
+#include <protocol/client/MoveStartBackward.h>
+#include <protocol/client/MoveStop.h>
+#include <protocol/client/MoveStartStrafeLeft.h>
+#include <protocol/client/MoveStartStrafeRight.h>
+#include <protocol/client/MoveStopStrafe.h>
+#include <protocol/client/MoveStartTurnLeft.h>
+#include <protocol/client/MoveStartTurnRight.h>
+#include <protocol/client/MoveStopTurn.h>
+#include <protocol/client/MoveHeartbeat.h>
+#include <protocol/client/MoveJump.h>
+#include <protocol/client/MoveSetRunMode.h>
+#include <protocol/client/MoveSetWalkMode.h>
+#include <protocol/client/MoveSetPitch.h>
+#include <protocol/client/MoveStartPitchUp.h>
+#include <protocol/client/MoveStartPitchDown.h>
+#include <protocol/client/MoveStopPitch.h>
+#include <protocol/client/MoveStartSwim.h>
+#include <protocol/client/MoveStopSwim.h>
+#include <protocol/server/LogoutResponse.h>
+#include <protocol/server/LogoutComplete.h>
+#include <protocol/client/LogoutRequest.h>
+#include <protocol/client/PlayerLogout.h>
 #include <protocol/client/MoveSetRawPosition.h>
 #include <protocol/server/CharacterLoginFailed.h>
 #include <protocol/client/ItemQuerySingle.h>
@@ -197,8 +221,51 @@ void local_roster_ready(ClientContext& ctx, const PlayerLoginRoster& result) {
 	state.state = State::waiting_world;
 }
 
+void poll_local_motion(ClientContext& ctx) {
+	auto& state = std::get<Context>(ctx.state_ctx);
+	if(!state.local_entry || !state.local_entry->bound_to(ctx.local_world->acquire())) {
+		ctx.state_update(ClientState::cs_session_closed);
+		return;
+	}
+	using Motion = LocalPlayerEntry::Motion;
+	const auto motion = state.local_entry->poll_movement();
+	if(motion == Motion::failed) {
+		ctx.state_update(ClientState::cs_session_closed);
+		return;
+	}
+	if(state.local_entry->accepted_moves() && !state.movement_logged) {
+		const auto position = state.local_entry->acknowledged_position();
+		LOG_INFO(ctx.logger, "Local map acknowledged movement for character {} to ({}, {}, {})",
+		         state.character_id, position.x, position.y, position.z);
+		state.movement_logged = true;
+	}
+	if(motion == Motion::pending && !state.movement_timer) {
+		state.movement_timer = true;
+		ctx.start_timer(std::chrono::milliseconds(50));
+	}
+}
+
+template<protocol::is_packet Packet>
+void handle_local_motion(ClientContext& ctx) {
+	auto decoded = decode_local_movement<Packet>(ctx.stream());
+	if(!decoded) {
+		return ctx.stream_err(decoded.error());
+	}
+	auto& state = std::get<Context>(ctx.state_ctx);
+	if(!*decoded || !state.active_mover || !state.local_entry ||
+	   !state.local_entry->queue_position(**decoded)) {
+		return;
+	}
+	poll_local_motion(ctx);
+}
+
 void poll_local_entry(ClientContext& ctx) {
 	auto& state = std::get<Context>(ctx.state_ctx);
+	if(ctx.local_world && state.state == State::entered) {
+		state.movement_timer = false;
+		poll_local_motion(ctx);
+		return;
+	}
 	if(!ctx.local_world || (state.state != State::waiting_roster && state.state != State::waiting_world)) {
 		return;
 	}
@@ -263,6 +330,11 @@ void handle_active_mover(ClientContext& ctx) {
 	if(auto result = protocol::deserialise(packet, ctx.stream()); !result) {
 		return ctx.stream_err(result);
 	}
+	if(ctx.local_world) {
+		auto& state = std::get<Context>(ctx.state_ctx);
+		state.active_mover = packet->guid == state.character_id;
+	}
+
 }
 
 void handle_query_time(ClientContext& ctx) {
@@ -556,6 +628,23 @@ void handle_messagechat(ClientContext& ctx) {
 	ctx.send(response);
 }
 
+template<protocol::is_packet Packet>
+void handle_local_logout(ClientContext& ctx) {
+	Packet packet;
+	if(auto result = protocol::deserialise(packet, ctx.stream()); !result) {
+		return ctx.stream_err(result);
+	}
+	ConnectionCork cork(ctx.connection());
+	protocol::smsg_logout_response response;
+	response->result = protocol::LogoutResult::success;
+	response->speed = protocol::LogoutSpeed::instant;
+	ctx.send(response);
+	protocol::smsg_logout_complete complete;
+	ctx.send(complete);
+	// No persistence yet; exit releases the lease and the map reaps it.
+	ctx.state_update(ClientState::cs_character_list);
+}
+
 void handle_logout_request(ClientContext& ctx) {
 	protocol::smsg_character_login_failed response;
 	response->result= protocol::Result::char_login_no_world;
@@ -613,6 +702,32 @@ void handle_packet(ClientContext& ctx, protocol::ClientOpcode opcode) {
 		const auto& state = std::get<Context>(ctx.state_ctx);
 		if(state.state != State::entered) {
 			return; // no ordinary game packets until map acknowledgment
+		}
+		switch(opcode) {
+			case msg_move_start_forward: return handle_local_motion<protocol::msg_move_start_forward_c>(ctx);
+			case msg_move_start_backward: return handle_local_motion<protocol::msg_move_start_backward_c>(ctx);
+			case msg_move_stop: return handle_local_motion<protocol::msg_move_stop_c>(ctx);
+			case msg_move_start_strafe_left: return handle_local_motion<protocol::msg_move_start_strafe_left_c>(ctx);
+			case msg_move_start_strafe_right: return handle_local_motion<protocol::msg_move_start_strafe_right_c>(ctx);
+			case msg_move_stop_strafe: return handle_local_motion<protocol::msg_move_stop_strafe_c>(ctx);
+			case msg_move_start_turn_left: return handle_local_motion<protocol::msg_move_start_turn_left_c>(ctx);
+			case msg_move_start_turn_right: return handle_local_motion<protocol::msg_move_start_turn_right_c>(ctx);
+			case msg_move_stop_turn: return handle_local_motion<protocol::msg_move_stop_turn_c>(ctx);
+			case msg_move_heartbeat: return handle_local_motion<protocol::msg_move_heartbeat_c>(ctx);
+			case msg_move_jump: return handle_local_motion<protocol::msg_move_jump_c>(ctx);
+			case msg_move_fall_land: return handle_local_motion<protocol::msg_move_fall_land_c>(ctx);
+			case msg_move_set_facing: return handle_local_motion<protocol::msg_move_set_facing_c>(ctx);
+			case msg_move_set_run_mode: return handle_local_motion<protocol::msg_move_set_run_mode_c>(ctx);
+			case msg_move_set_walk_mode: return handle_local_motion<protocol::msg_move_set_walk_mode_c>(ctx);
+			case msg_move_set_pitch: return handle_local_motion<protocol::msg_move_set_pitch_c>(ctx);
+			case msg_move_start_pitch_up: return handle_local_motion<protocol::msg_move_start_pitch_up_c>(ctx);
+			case msg_move_start_pitch_down: return handle_local_motion<protocol::msg_move_start_pitch_down_c>(ctx);
+			case msg_move_stop_pitch: return handle_local_motion<protocol::msg_move_stop_pitch_c>(ctx);
+			case msg_move_start_swim: return handle_local_motion<protocol::msg_move_start_swim_c>(ctx);
+			case msg_move_stop_swim: return handle_local_motion<protocol::msg_move_stop_swim_c>(ctx);
+			case cmsg_logout_request: return handle_local_logout<protocol::cmsg_logout_request>(ctx);
+			case cmsg_player_logout: return handle_local_logout<protocol::cmsg_player_logout>(ctx);
+			default: break;
 		}
 		// The legacy test console/chat/teleport are not part of solo entry.
 		if(opcode == cmsg_messagechat || opcode == cmsg_world_teleport ||

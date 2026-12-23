@@ -370,3 +370,41 @@ credentials and does not drive the Realm Gateway from a client. The
 remaining integrated prerequisites are single-process startup ordering,
 ordinary movement packets, real client data and a legitimate test account.
 Not a ready playtest. Rollback: `e562bf6851c1c6a85b2d423587d544b56d8d9213`.
+
+### Route ordinary client movement to the owned map
+
+The opt-in realm profile now deserializes the existing generated 5875
+forward/backward, strafe, turn, jump, fall, facing, heartbeat and ordinary
+mode/stop packets only after a map-acknowledged entry. A different active
+mover cannot change this player's position. The client's local position
+is forwarded only to the selected player's own map and scoped session.
+At most one update is in flight with one coalesced latest position; the
+realm never blocks waiting for the map. The map returns its actual applied
+position, and the realm logs the first acknowledgment. Invalid coordinates,
+transport/flying/spline movement and the old test teleport are not part of
+this profile; collision, speed validation and simulation are not yet
+implemented. This is an isolated single-player research profile, not a
+multiplayer movement authority.
+
+The normal logout request now returns the stock instant-success and logout
+complete responses only in the local profile, then returns to character
+selection and releases the session. No database save occurs.
+
+The existing local entry probe now verifies asynchronous acknowledgments,
+coalescing, invalid positions and disconnect cancellation. The live
+database-roster/map fixture uses generated normal forward, heartbeat and
+stop packet payloads through the production decoder (including truncated
+packet rejection) and verifies the actual map acknowledgment for each.
+No stock client has been connected. The next prerequisite is reliable
+single-process service startup and the real 5875 client test.
+
+```sh
+c++ -std=c++23 -pthread -Wall -Wextra -Werror -pedantic \
+  -Isrc -Isrc/libs/shared -Isrc/libs/protocol/include \
+  scripts/lab/local_player_entry_probe.cpp -o /tmp/ember-local-entry
+/tmp/ember-local-entry
+```
+
+Full replay: build the pinned checkout then use
+`python3 scripts/lab/character_smoke.py --image ember-lab-fusion:local --enumerate`.
+Rollback: `f1fe1f6cf2812c6999f1f5d08c523ba824245619`.

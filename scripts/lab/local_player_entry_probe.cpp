@@ -74,9 +74,31 @@ int main() {
         require(spawn.guid == 9201 && spawn.map == 4242 && spawn.level == 7 &&
                 spawn.x == 12.5f && spawn.y == -34.25f && spawn.z == 56.75f &&
                 spawn.orientation == 1.25f && spawn.display == 49, "authoritative spawn");
+        using Motion = LocalPlayerEntry::Motion;
+        constexpr map::SpawnPosition start{12.5f, -34.25f, 56.75f, 1.25f};
+        constexpr map::SpawnPosition first{13.f, -34.f, 56.75f, 1.5f};
+        constexpr map::SpawnPosition middle{14.f, -33.f, 56.75f, 1.75f};
+        constexpr map::SpawnPosition last{15.5f, -30.25f, 56.75f, 2.f};
+        require(!entry.queue_position({std::numeric_limits<float>::infinity(), 0, 0, 0}),
+                "invalid position rejected");
+        require(entry.queue_position(first) && entry.poll_movement() == Motion::pending,
+                "submit one ordinary movement");
+        require(entry.queue_position(middle) && entry.queue_position(last) &&
+                entry.poll_movement() == Motion::pending, "coalesce latest pending position");
+        require(state.find(9201)->position == start && entry.accepted_moves() == 0, "no premature movement");
+        map::tick_players(state, *mailbox);
+        require(entry.poll_movement() == Motion::pending && entry.accepted_moves() == 1 &&
+                entry.acknowledged_position() == first, "actual first acknowledgment");
+        map::tick_players(state, *mailbox);
+        require(entry.poll_movement() == Motion::idle && entry.accepted_moves() == 2 &&
+                entry.acknowledged_position() == last && state.find(9201)->position == last,
+                "latest position applied and acknowledged");
         LocalPlayerEntry duplicate(mailbox, *selected);
         map::tick_players(state, *mailbox);
         require(duplicate.poll() == Poll::failed && entry.poll() == Poll::ready, "duplicate cannot enter");
+        require(!duplicate.queue_position(first), "failed entry cannot move");
+        require(entry.queue_position(first) && entry.poll_movement() == Motion::pending,
+                "pending movement may be canceled with session");
     }
     map::tick_players(state, *mailbox);
     require(!state.find(9201), "session end reaps map owner");
@@ -94,6 +116,7 @@ int main() {
     mailbox->close();
     LocalPlayerEntry stopped(mailbox, row);
     require(stopped.poll() == Poll::failed, "closed mailbox cannot admit");
+    std::cout << "PASS: scoped normal movement applied the latest coordinate, rejected invalid input and canceled on disconnect.\n";
     std::cout << "PASS: authenticated roster selection helper waits for real map acknowledgment; "
                  "ineligible, duplicate, absent map and canceled entries refused. No network login.\n";
 }

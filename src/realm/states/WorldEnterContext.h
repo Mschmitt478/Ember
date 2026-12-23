@@ -25,6 +25,9 @@ struct Context {
 	std::uint64_t attempt {};
 	std::chrono::steady_clock::time_point deadline {};
 	std::optional<LocalPlayerEntry> local_entry;
+	bool active_mover = true;
+	bool movement_timer = false;
+	bool movement_logged = false;
 };
 
 } // world_enter, realm, ember

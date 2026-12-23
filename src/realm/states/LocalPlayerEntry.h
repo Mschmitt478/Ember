@@ -61,6 +61,7 @@ inline std::optional<Character> select_local_character(std::span<const Character
 class LocalPlayerEntry {
 public:
     enum class Poll { pending, ready, failed };
+    enum class Motion { idle, pending, failed };
 
     LocalPlayerEntry(std::shared_ptr<map::PlayerHandoff> mailbox, Character row)
         : mailbox_(std::move(mailbox)), row_(std::move(row)),
@@ -103,8 +104,57 @@ public:
             return Poll::failed;
         }
         spawn_ = snapshot;
+        acknowledged_ = owned.position;
         return Poll::ready;
     }
+
+    // Movement belongs only to the admitted character/map for this session.
+    // Keep at most one in-flight request and one latest absolute position;
+    // the next map tick acknowledges it without blocking the realm worker.
+    [[nodiscard]] bool queue_position(map::SpawnPosition position) {
+        if(!spawn_ || !lease_ ||
+           !std::isfinite(position.x) || !std::isfinite(position.y) ||
+           !std::isfinite(position.z) || !std::isfinite(position.orientation)) {
+            return false;
+        }
+        queued_ = position;
+        return true;
+    }
+
+    [[nodiscard]] Motion poll_movement() {
+        if(!spawn_ || !lease_) {
+            return Motion::failed;
+        }
+        if(movement_.valid()) {
+            if(movement_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+                if(std::chrono::steady_clock::now() >= movement_deadline_) {
+                    lease_.reset();
+                    queued_.reset();
+                    return Motion::failed;
+                }
+                return Motion::pending;
+            }
+            const auto reply = movement_.get();
+            if(reply.status != map::PlayerHandoff::Result::moved || !reply.movement ||
+               reply.movement->map_id != static_cast<std::int32_t>(row_.map)) {
+                lease_.reset();
+                queued_.reset();
+                return Motion::failed;
+            }
+            acknowledged_ = reply.movement->position;
+            ++accepted_moves_;
+        }
+        if(queued_) {
+            movement_ = mailbox_->move_scoped(static_cast<std::int32_t>(row_.map), row_.id, *queued_, lease_);
+            queued_.reset();
+            movement_deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            return Motion::pending;
+        }
+        return Motion::idle;
+    }
+
+    std::uint64_t accepted_moves() const { return accepted_moves_; }
+    map::SpawnPosition acknowledged_position() const { return acknowledged_; }
 
     const protocol::server::PlayerSpawn& spawn() const { return spawn_.value(); }
     const Character& character() const { return row_; }
@@ -118,6 +168,11 @@ private:
     std::shared_ptr<const map::PlayerLease> lease_;
     std::future<map::PlayerHandoff::Reply> entry_;
     std::optional<protocol::server::PlayerSpawn> spawn_;
+    std::optional<map::SpawnPosition> queued_;
+    std::future<map::PlayerHandoff::Reply> movement_;
+    std::chrono::steady_clock::time_point movement_deadline_{};
+    map::SpawnPosition acknowledged_{};
+    std::uint64_t accepted_moves_ = 0;
 };
 
 } // world_enter, realm, ember

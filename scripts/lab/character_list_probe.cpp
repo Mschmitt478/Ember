@@ -6,6 +6,10 @@
 
 #include <CharacterClientStub.h>
 #include <realm/states/LocalPlayerEntry.h>
+#include <realm/states/LocalMovement.h>
+#include <protocol/client/MoveStartForward.h>
+#include <protocol/client/MoveHeartbeat.h>
+#include <protocol/client/MoveStop.h>
 #include <world/MapPlayerHandoff.h>
 #include <world/MapRunner.h>
 #include <protocol/server/UpdateObject.h>
@@ -179,6 +183,50 @@ bool verify_spawn_packets(const Arrival& arrival, const ember::map::PlayerState:
     return true;
 }
 
+// Exercise the production movement decoder through generated 5875 packet
+// payloads, not a direct coordinate-only map command.
+template<class Packet>
+bool replay_motion(ember::realm::world_enter::LocalPlayerEntry& entry,
+                   ember::protocol::MovementFlags flags, SpawnPosition position) {
+    using namespace std::chrono_literals;
+    using namespace ember::realm::world_enter;
+    Packet outgoing{};
+    outgoing->info.flags = flags;
+    outgoing->info.timestamp = 100;
+    outgoing->info.position.x = position.x;
+    outgoing->info.position.y = position.y;
+    outgoing->info.position.z = position.z;
+    outgoing->info.orientation = position.orientation;
+    outgoing->info.fall_time = 0.f;
+    std::vector<std::uint8_t> bytes;
+    spark::io::BufferAdaptor buffer(bytes);
+    spark::io::BinaryStream writer(buffer, spark::io::endian::little);
+    if(!outgoing->write_to_stream(writer) || bytes.size() != 28) {
+        return false;
+    }
+    // A short read must fail using the ordinary production decoder.
+    spark::io::BufferAdaptor short_buffer(bytes);
+    spark::io::BinaryStream short_reader(short_buffer, bytes.size() - 1, spark::io::no_throw, spark::io::endian::little);
+    if(decode_local_movement<Packet>(short_reader)) {
+        return false;
+    }
+    spark::io::BufferAdaptor complete(bytes);
+    spark::io::BinaryStream reader(complete, bytes.size(), spark::io::no_throw, spark::io::endian::little);
+    auto decoded = decode_local_movement<Packet>(reader);
+    if(!decoded || !*decoded || **decoded != position || !entry.queue_position(**decoded)) {
+        return false;
+    }
+    const auto before = entry.accepted_moves();
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    auto result = entry.poll_movement();
+    while(result == LocalPlayerEntry::Motion::pending && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(10ms);
+        result = entry.poll_movement();
+    }
+    return result == LocalPlayerEntry::Motion::idle && entry.accepted_moves() == before + 1 &&
+           entry.acknowledged_position() == position;
+}
+
 // Lab-only caller: an already retrieved synthetic roster row. No external
 // world listener, no real-player admission and no changes to RPC handlers.
 bool replay_arrival(ember::log::Logger& logger, const Arrival& arrival) {
@@ -260,6 +308,18 @@ bool replay_arrival(ember::log::Logger& logger, const Arrival& arrival) {
 			return false;
 		}
 		std::cout << "PASS: production realm entry helper used the live roster and map acknowledgment to encode initial packets. No client login.\n";
+        using namespace ember::protocol;
+        constexpr SpawnPosition forward{13.5f, -33.25f, 56.75f, 1.5f};
+        constexpr SpawnPosition heartbeat{14.5f, -31.25f, 56.75f, 1.75f};
+        constexpr SpawnPosition stop_position{15.5f, -30.25f, 56.75f, 2.f};
+        if(!replay_motion<msg_move_start_forward_c>(local, MovementFlags::forward, forward) ||
+           !replay_motion<msg_move_heartbeat_c>(local, MovementFlags::forward, heartbeat) ||
+           !replay_motion<msg_move_stop_c>(local, MovementFlags::none, stop_position)) {
+            std::cerr << "Production movement payload replay failed.\n";
+            return false;
+        }
+        std::cout << "PASS: decoded 5875 forward, heartbeat and stop packets and map acknowledged three positions; final (15.5, -30.25, 56.75). No client.\n";
+
 	}
 
 	constexpr SpawnPosition destination{15.5f, -30.25f, 56.75f, 2.0f};

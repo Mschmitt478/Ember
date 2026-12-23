@@ -36,6 +36,8 @@ public:
 		std::optional<PlayerState::Player> departure = std::nullopt;
 		// Authoritative initial map snapshot, copied before the next tick.
 		std::optional<PlayerState::Player> arrival = std::nullopt;
+		// Copy of the position actually applied by the map owner.
+		std::optional<PlayerState::Player> movement = std::nullopt;
 	};
 
 	explicit PlayerHandoff(std::size_t capacity = 32) : capacity_(capacity) {}
@@ -135,7 +137,7 @@ private:
 			case Operation::move: {
 				using Move = PlayerState::MoveResult;
 				switch(players.move(request.map_id, request.character_id, request.position, request.scope)) {
-					case Move::moved: return {Result::moved};
+					case Move::moved: return {Result::moved, std::nullopt, std::nullopt, players.find(request.character_id)};
 					case Move::not_owned: return {Result::not_owned};
 					case Move::wrong_map: return {Result::wrong_map};
 					case Move::invalid_position: return {Result::invalid_position};

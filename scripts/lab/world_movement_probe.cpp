@@ -33,6 +33,7 @@ PlayerHandoff::Reply receive(std::future<PlayerHandoff::Reply>&& pending, Result
     const auto reply = pending.get();
     require(reply.status == expected, "typed status matches");
     require(reply.departure.has_value() == (expected == Result::detached), "snapshot only on departure");
+    require(reply.movement.has_value() == (expected == Result::moved), "movement snapshot only on success");
     return reply;
 }
 }
@@ -60,7 +61,8 @@ int main() {
     receive(std::move(enter), Result::attached);
     receive(std::move(other), Result::attached);
     receive(std::move(before), Result::not_owned);
-    receive(std::move(move), Result::moved);
+    const auto moved = receive(std::move(move), Result::moved);
+    require(moved.movement->position == walking && moved.movement->map_id == 4242, "actual applied position");
     receive(std::move(wrong), Result::wrong_map);
     receive(std::move(malformed), Result::invalid_position);
     const auto active = state.find(9201);
