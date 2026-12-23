@@ -596,6 +596,29 @@ int main(int argc, char** argv) try {
        row->zone != arrival->character.zone || row->flags != arrival->character.flags) {
         return 1;
     }
+    // The actual committed database row must invalidate an earlier roster
+    // snapshot even after a replacement acquired the map lease. A new
+    // entry using the committed row confirms the exact persisted spawn.
+    {
+        using ember::realm::world_enter::LocalPlayerEntry;
+        const std::array maps{arrival->map_id};
+        ember::map::PlayerState players(maps);
+        auto mailbox = std::make_shared<ember::map::PlayerHandoff>();
+        {
+            LocalPlayerEntry stale(mailbox, arrival->character);
+            ember::map::tick_players(players, *mailbox);
+            if(stale.poll() != LocalPlayerEntry::Poll::ready || stale.confirms_roster(*row)) {
+                return 1;
+            }
+        }
+        ember::map::tick_players(players, *mailbox);
+        LocalPlayerEntry fresh(mailbox, *row);
+        ember::map::tick_players(players, *mailbox);
+        if(fresh.poll() != LocalPlayerEntry::Poll::ready || !fresh.confirms_roster(*row)) {
+            return 1;
+        }
+        std::cout << "PASS: real committed database row rejects stale roster admission and confirms fresh spawn. No client.\n";
+    }
     ember::dal::PositionCheckpoint rejected{arrival->id, arrival->character.account_id,
         arrival->character.realm_id, arrival->character.map, expected, {20,21,22,0}};
     auto wrong = rejected;

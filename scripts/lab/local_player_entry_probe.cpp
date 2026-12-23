@@ -74,6 +74,13 @@ int main() {
         require(entry.poll() == Poll::pending && !state.find(9201), "no success without map acknowledgment");
         map::tick_players(state, *mailbox);
         require(entry.poll() == Poll::ready, "map approved roster-backed entry");
+        require(entry.confirms_roster(row), "current roster confirmed under map lease");
+        auto changed_row = row;
+        changed_row.account_id++;
+        require(!entry.confirms_roster(changed_row), "different owner cannot validate roster");
+        changed_row = row;
+        changed_row.flags = Character::Flags::ghost;
+        require(!entry.confirms_roster(changed_row), "changed eligibility cannot validate roster");
         const auto& spawn = entry.spawn();
         require(spawn.guid == 9201 && spawn.map == 4242 && spawn.level == 7 &&
                 spawn.x == 12.5f && spawn.y == -34.25f && spawn.z == 56.75f &&
@@ -237,6 +244,25 @@ int main() {
     disconnect_writer->close();
     map::tick_players(state, *mailbox);
     require(!state.find(row.id), "disconnect write releases owner");
+    // A roster fetched during an older session's pending write can be
+    // stale even if its map attach happened after that write completed.
+    auto committed = row;
+    committed.position = {disconnected.after.x,disconnected.after.y,disconnected.after.z};
+    committed.orientation = disconnected.after.orientation;
+    {
+        LocalPlayerEntry stale(mailbox, row);
+        map::tick_players(state, *mailbox);
+        require(stale.poll() == Poll::ready, "stale pre-write row may acquire map after write completes");
+        require(!stale.confirms_roster(committed), "fresh roster rejects stale pre-write spawn");
+    }
+    map::tick_players(state, *mailbox);
+    {
+        LocalPlayerEntry fresh(mailbox, committed);
+        map::tick_players(state, *mailbox);
+        require(fresh.poll() == Poll::ready && fresh.confirms_roster(committed), "fresh retry admits exact committed position");
+    }
+    map::tick_players(state, *mailbox);
+    std::cout << "PASS: reconnect revalidation rejects a stale pre-write roster; fresh retry restores committed position.\n";
     std::cout << "PASS: disconnect checkpoints only observed movement, fences replacement during write, and releases ownership.\n";
     auto absent = row;
     absent.map = 4243;

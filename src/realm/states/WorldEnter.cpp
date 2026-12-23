@@ -177,6 +177,19 @@ void local_entry_failed(ClientContext& ctx) {
 	ctx.state_update(ClientState::cs_character_list);
 }
 
+// Distinct attempt IDs prevent a late first roster response from being
+// mistaken for the fresh read taken after acquiring map ownership.
+void request_local_roster(ClientContext& ctx, Context& state) {
+	state.attempt = ++ctx.local_login_attempt;
+	const auto ident = ctx.handler().ident();
+	const auto attempt = state.attempt;
+	const auto& dispatcher = ctx.dispatcher;
+	ctx.character_rpc.retrieve_characters(ctx.account->id,
+		[dispatcher, ident, attempt](auto status, auto characters) {
+			dispatcher.post(ident, PlayerLoginRoster(attempt, status, std::move(characters)));
+		});
+}
+
 void initiate_player_login(ClientContext& ctx, const PlayerLogin& event) {
 	auto& state = std::get<Context>(ctx.state_ctx);
 	if(!ctx.local_world) {
@@ -192,22 +205,16 @@ void initiate_player_login(ClientContext& ctx, const PlayerLogin& event) {
 		return;
 	}
 	state.character_id = event.character_id_;
-	state.attempt = ++ctx.local_login_attempt;
 	state.state = State::waiting_roster;
 	state.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-	const auto ident = ctx.handler().ident();
-	const auto attempt = state.attempt;
-	const auto& dispatcher = ctx.dispatcher;
-	ctx.character_rpc.retrieve_characters(ctx.account->id,
-		[dispatcher, ident, attempt](auto status, auto characters) {
-			dispatcher.post(ident, PlayerLoginRoster(attempt, status, std::move(characters)));
-		});
+	request_local_roster(ctx, state);
 	ctx.start_timer(std::chrono::milliseconds(50));
 }
 
 void local_roster_ready(ClientContext& ctx, const PlayerLoginRoster& result) {
 	auto& state = std::get<Context>(ctx.state_ctx);
-	if(!ctx.local_world || state.state != State::waiting_roster || state.attempt != result.attempt) {
+	if(!ctx.local_world || (state.state != State::waiting_roster && state.state != State::validating_roster) ||
+	   state.attempt != result.attempt) {
 		return;
 	}
 	if(!ctx.account || result.status != rpc::Character::Status::ok ||
@@ -220,6 +227,19 @@ void local_roster_ready(ClientContext& ctx, const PlayerLoginRoster& result) {
 	auto mailbox = ctx.local_world->acquire();
 	if(!selected || !mailbox) {
 		local_entry_failed(ctx);
+		return;
+	}
+	if(state.state == State::validating_roster) {
+		if(!state.local_entry || !state.local_entry->bound_to(mailbox) ||
+		   !state.local_entry->confirms_roster(*selected)) {
+			LOG_WARN(ctx.logger, "Local roster changed during map admission for character {}; retry entry", state.character_id);
+			local_entry_failed(ctx);
+			return;
+		}
+		ctx.cancel_timer();
+		state.state = State::entered;
+		send_initial_world(ctx, state.local_entry->spawn(), true, state.local_entry->character().zone);
+		LOG_INFO(ctx.logger, "Local world entry acknowledged for character {} (roster revalidated)", state.character_id);
 		return;
 	}
 	state.local_entry.emplace(std::move(mailbox), std::move(*selected));
@@ -306,7 +326,8 @@ void poll_local_entry(ClientContext& ctx) {
 		poll_local_motion(ctx);
 		return;
 	}
-	if(!ctx.local_world || (state.state != State::waiting_roster && state.state != State::waiting_world)) {
+	if(!ctx.local_world || (state.state != State::waiting_roster && state.state != State::waiting_world &&
+	                       state.state != State::validating_roster)) {
 		return;
 	}
 	if(std::chrono::steady_clock::now() >= state.deadline) {
@@ -318,15 +339,25 @@ void poll_local_entry(ClientContext& ctx) {
 			local_entry_failed(ctx);
 			return;
 		}
+		if(state.state == State::validating_roster) {
+			ctx.start_timer(std::chrono::milliseconds(50));
+			return;
+		}
 		using Poll = LocalPlayerEntry::Poll;
 		switch(state.local_entry->poll()) {
 			case Poll::failed:
 				local_entry_failed(ctx);
 				return;
 			case Poll::ready:
-				state.state = State::entered;
-				send_initial_world(ctx, state.local_entry->spawn(), true, state.local_entry->character().zone);
-				LOG_INFO(ctx.logger, "Local world entry acknowledged for character {}", state.character_id);
+				if(!ctx.account) {
+					local_entry_failed(ctx);
+					return;
+				}
+				// The map lease now excludes previous writers. Re-read the
+				// roster inside the original attempt deadline before spawning.
+				state.state = State::validating_roster;
+				request_local_roster(ctx, state);
+				ctx.start_timer(std::chrono::milliseconds(50));
 				return;
 			case Poll::pending:
 				break;

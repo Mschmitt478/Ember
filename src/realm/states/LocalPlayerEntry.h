@@ -110,6 +110,23 @@ public:
         return Poll::ready;
     }
 
+    // Entry still owns the map lease, so a previous session's pending
+    // writer cannot commit after this fresh roster read. A stale initial
+    // roster must never authorize the visible spawn or a later checkpoint.
+    [[nodiscard]] bool confirms_roster(const Character& current) const {
+        return spawn_ && lease_ && !logout_started_ && !accepted_moves_ &&
+               current.id == row_.id && current.account_id == row_.account_id &&
+               current.realm_id == row_.realm_id && current.map == row_.map &&
+               current.zone == row_.zone && current.flags == row_.flags &&
+               current.name == row_.name && current.race == row_.race &&
+               current.class_ == row_.class_ && current.gender == row_.gender &&
+               current.level == row_.level &&
+               map::SpawnPosition{current.position.x, current.position.y,
+                                  current.position.z, current.orientation} == acknowledged_ &&
+               map::SpawnPosition{row_.position.x, row_.position.y,
+                                  row_.position.z, row_.orientation} == acknowledged_;
+    }
+
     // Movement belongs only to the admitted character/map for this session.
     // Keep at most one in-flight request and one latest absolute position;
     // the next map tick acknowledges it without blocking the realm worker.

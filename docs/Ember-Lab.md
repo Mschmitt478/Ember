@@ -591,9 +591,15 @@ acknowledgment, not queued or unobserved movement. The realm executor does
 not wait for the database. The writer retains the previous ownership lease
 through the conditional write and rejects overlapping owners while held;
 no duplicate write occurs if explicit logout already submitted one or
-failed. The same scoped CAS prevents stale writes. A reconnect that races
-an unfinished save may need to retry with a fresh roster (the map lease
-alone does not validate an already-fetched roster snapshot). Queue refusal,
+failed. The same scoped CAS prevents stale writes. A reconnect that races an unfinished save is rejected while the old map
+lease is held. After the replacement acquires the map lease, the realm
+now makes a second authenticated roster read within the original
+five-second admission deadline. World initialization is sent only if the
+fresh eligible row confirms the admitted map, position and relevant
+identity fields. A stale snapshot returns to the character list for a
+fresh retry rather than rendering an old spawn. Distinct attempt IDs
+ignore late roster callbacks. This is a process-local consistency check,
+not support for concurrent external database editors. Queue refusal,
 writer errors, service loss or a hard process crash can lose the latest
 position; do not treat this as guaranteed crash recovery. Explicit logout
 remains the reliable way to wait for a confirmed save.
@@ -604,3 +610,9 @@ next position. The standalone probe also holds the backend write open,
 rejects a replacement owner until it completes, and verifies no duplicate
 submission. This does not establish network-client behavior or legal
 permission to use any proprietary software.
+
+The standalone reconnect test models a roster fetched before the pending
+write, then admitted after it completes; revalidation refuses that stale
+row and accepts the exact saved position on a fresh retry. The database
+fixture performs the same comparison against an actual committed MySQL
+row, with the cold roster returned by a separate Character Service.
