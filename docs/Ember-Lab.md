@@ -680,3 +680,24 @@ restart to restore empty-world behavior. The standalone fixture covers
 the format/capacity failure cases; the real World Service smoke uses the
 checked-in synthetic scene, verifies its entities are present, then separately
 verifies duplicate-seed startup and non-opt-in startup are refused.
+
+### M3: first synthetic interaction
+
+An observed static object has a process-local lifetime handle (entity ID
+and generation), plus its current activation state. The map mailbox accepts
+one synthetic activation from an admitted scoped player, using the live
+map and authoritative position. It validates the current lifetime, same
+map, 4-unit range, and object type before changing inactive to active.
+Repeated activation is idempotent; actor activation is refused. A retired
+ID may be used for a new lifetime; an old handle cannot target it. The
+object's activated state survives player departure/replacement but is
+intentionally not persisted across world restart. Handles belong to the
+current map service/mailbox generation and must be discarded when it stops.
+No game client packets, NPC dialogue, item rewards, scripting, or external
+operator access are defined here.
+
+The isolated world fixture observes, activates, re-observes on ownership
+replacement, then retires the object and rejects stale or distant actions.
+The standalone entity CTest exercises wrong map/type/scope/range, duplicate
+activation, retirement and reuse with a stale lifetime handle. This is
+server-owned synthetic interaction, not a player-visible game feature.

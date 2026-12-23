@@ -114,6 +114,16 @@ public:
 		return entities_.nearby(it->second.map_id, {position.x,position.y,position.z}, radius);
 	}
 
+	[[nodiscard]] std::optional<MapEntityState::ActivationReply> activate_entity(std::uint64_t character_id,
+		EntityHandle target, PlayerScope scope) {
+		const auto it = players_.find(character_id);
+		if(it == players_.end() || !scope || !same_scope(it->second.scope, scope)) {
+			return std::nullopt;
+		}
+		const auto& position = it->second.position;
+		return entities_.activate(it->second.map_id, {position.x,position.y,position.z}, target);
+	}
+
 	[[nodiscard]] std::optional<Player> find(std::uint64_t character_id) const {
 		const auto it = players_.find(character_id);
 		return it == players_.end() ? std::nullopt : std::optional{it->second};

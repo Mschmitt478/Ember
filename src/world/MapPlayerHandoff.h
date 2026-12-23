@@ -28,7 +28,8 @@ public:
 		attached, unknown_map, invalid_character, already_owned,
 		detached, not_owned, queue_full, stopped, invalid_position, moved, wrong_map, expired_scope,
 		entity_placed, entity_duplicate, entity_invalid, entity_full, entity_retired, entity_missing,
-		observed, invalid_radius
+		observed, invalid_radius, entity_activated, entity_already_active, entity_stale,
+		entity_too_far, entity_not_interactable
 	};
 
 	struct Reply {
@@ -41,6 +42,7 @@ public:
 		// Copy of the position actually applied by the map owner.
 		std::optional<PlayerState::Player> movement = std::nullopt;
 		std::optional<EntityObservation> observation = std::nullopt;
+		std::optional<EntitySnapshot> activated = std::nullopt;
 	};
 
 	explicit PlayerHandoff(std::size_t capacity = 32) : capacity_(capacity) {}
@@ -92,6 +94,13 @@ public:
 		return enqueue({Operation::observe_entities, character_id, 0, {}, scope, {}, EntityKind::object, radius});
 	}
 
+	// The caller presents a handle from a prior observation. Only the live
+	// player's authoritative map and position determine whether it can act.
+	[[nodiscard]] std::future<Reply> activate_entity(std::uint64_t character_id, EntityHandle target,
+	                                                std::weak_ptr<const PlayerLease> scope) {
+		return enqueue({Operation::activate_entity, character_id, 0, {}, scope, {}, EntityKind::object, 0.f, target});
+	}
+
 	// Single consumer. A fixed batch limits work per tick even if producers
 	// refill the queue while this batch is executing.
 	void apply_pending(PlayerState& players) {
@@ -121,7 +130,7 @@ public:
 	}
 
 private:
-	enum class Operation { enter, move, leave, place_entity, retire_entity, observe_entities };
+	enum class Operation { enter, move, leave, place_entity, retire_entity, observe_entities, activate_entity };
 
 	struct Request {
 		Operation operation;
@@ -132,6 +141,7 @@ private:
 		std::promise<Reply> reply;
 		EntityKind kind = EntityKind::object;
 		float radius = 0.f;
+		EntityHandle target{};
 	};
 
 	std::future<Reply> enqueue(Request request) {
@@ -192,6 +202,21 @@ private:
 				auto observation = players.observe_entities(request.subject_id, request.radius, request.scope);
 				return {observation ? Result::observed : Result::not_owned, std::nullopt,
 				        std::nullopt, std::nullopt, std::move(observation)};
+			}
+			case Operation::activate_entity: {
+				auto action = players.activate_entity(request.subject_id, request.target, request.scope);
+				if(!action) { return {Result::not_owned}; }
+				using Activation = MapEntityState::Activation;
+				switch(action->status) {
+					case Activation::activated: return {Result::entity_activated, {}, {}, {}, {}, std::move(action->entity)};
+					case Activation::already_active: return {Result::entity_already_active, {}, {}, {}, {}, std::move(action->entity)};
+					case Activation::missing: return {Result::entity_missing};
+					case Activation::stale: return {Result::entity_stale};
+					case Activation::wrong_map: return {Result::wrong_map};
+					case Activation::too_far: return {Result::entity_too_far};
+					case Activation::not_interactable: return {Result::entity_not_interactable};
+				}
+				std::terminate();
 			}
 		}
 		std::terminate();

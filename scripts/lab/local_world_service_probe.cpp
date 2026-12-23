@@ -26,6 +26,12 @@ using namespace std::chrono_literals;
 using namespace ember::map;
 using Result = PlayerHandoff::Result;
 
+std::vector<WorldEntity> definitions(const EntityObservation& observation) {
+    std::vector<WorldEntity> result;
+    for(const auto& entity : observation.entities) { result.push_back(entity.definition); }
+    return result;
+}
+
 bool expect(std::future<PlayerHandoff::Reply> future, Result expected) {
     return future.wait_for(2s) == std::future_status::ready && future.get().status == expected;
 }
@@ -103,7 +109,7 @@ bool exercise(ember::world::Service& world, const boost::program_options::variab
     if(seeded.wait_for(2s) != std::future_status::ready) { return false; }
     const auto seed_view = seeded.get();
     if(seed_view.status != Result::observed || !seed_view.observation ||
-       seed_view.observation->entities != std::vector{seeded_object,seeded_actor} ||
+       definitions(*seed_view.observation) != std::vector{seeded_object,seeded_actor} ||
        !expect(mailbox->retire_entity(seeded_object.id), Result::entity_retired) ||
        !expect(mailbox->retire_entity(seeded_actor.id), Result::entity_retired)) {
         return false;
@@ -120,20 +126,41 @@ bool exercise(ember::world::Service& world, const boost::program_options::variab
     if(observed.wait_for(2s) != std::future_status::ready) { return false; }
     auto near = observed.get();
     if(near.status != Result::observed || !near.observation ||
-       near.observation->entities != std::vector{marker,actor} || near.observation->truncated) { return false; }
+       definitions(*near.observation) != std::vector{marker,actor} || near.observation->truncated) { return false; }
+    const auto marker_handle = near.observation->entities[0].handle;
+    const auto actor_handle = near.observation->entities[1].handle;
+    if(!expect(mailbox->activate_entity(9201,marker_handle,other),Result::not_owned) ||
+       !expect(mailbox->activate_entity(9201,actor_handle,session),Result::entity_not_interactable)) { return false; }
+    auto activated = mailbox->activate_entity(9201,marker_handle,session);
+    if(activated.wait_for(2s) != std::future_status::ready) { return false; }
+    const auto action = activated.get();
+    if(action.status != Result::entity_activated || !action.activated || !action.activated->active ||
+       !expect(mailbox->activate_entity(9201,marker_handle,session),Result::entity_already_active)) { return false; }
+    auto wider = mailbox->observe_entities(9201,32,session);
+    if(wider.wait_for(2s) != std::future_status::ready) { return false; }
+    const auto all = wider.get();
+    if(all.status != Result::observed || !all.observation || all.observation->entities.size() != 3 ||
+       !expect(mailbox->activate_entity(9201,all.observation->entities.back().handle,session),Result::entity_too_far)) { return false; }
     session.reset();
     if(!stale.expired() ||
        !expect(mailbox->enter_scoped(4242, 9201, end, other), Result::attached) ||
        !expect(mailbox->leave_scoped(9201, stale), Result::not_owned) ||
        !expect(mailbox->observe_entities(9201,5,stale), Result::not_owned) ||
-       !expect(mailbox->retire_entity(marker.id), Result::entity_retired)) {
+       !expect(mailbox->activate_entity(9201,marker_handle,stale),Result::not_owned)) {
         return false;
     }
+    auto next_owner = mailbox->observe_entities(9201,5,other);
+    if(next_owner.wait_for(2s) != std::future_status::ready) { return false; }
+    const auto next_view = next_owner.get();
+    if(next_view.status != Result::observed || !next_view.observation || next_view.observation->entities.size() != 2 ||
+       !next_view.observation->entities[0].active || !expect(mailbox->retire_entity(marker.id),Result::entity_retired) ||
+       !expect(mailbox->activate_entity(9201,marker_handle,other),Result::entity_missing)) { return false; }
+    std::cout << "PASS: real World Service activated a nearby object once, rejected invalid interactions, and retained state across owner replacement. No client.\n";
     auto retained = mailbox->observe_entities(9201,5,other);
     if(retained.wait_for(2s) != std::future_status::ready) { return false; }
     auto remaining = retained.get();
     if(remaining.status != Result::observed || !remaining.observation ||
-       remaining.observation->entities != std::vector{actor} ||
+       definitions(*remaining.observation) != std::vector{actor} ||
        !expect(mailbox->move_scoped(4242,9201,{far.position.x,far.position.y,far.position.z,0},other), Result::moved)) {
         return false;
     }
@@ -141,7 +168,7 @@ bool exercise(ember::world::Service& world, const boost::program_options::variab
     if(after_move.wait_for(2s) != std::future_status::ready) { return false; }
     const auto moved_view = after_move.get();
     if(moved_view.status != Result::observed || !moved_view.observation ||
-       moved_view.observation->entities != std::vector{far} ||
+       definitions(*moved_view.observation) != std::vector{far} ||
        !expect(mailbox->leave_scoped(9201,other), Result::detached)) { return false; }
     std::cout << "PASS: real World Service independently owns synthetic entities; scoped proximity changed with player movement and retirement. No client.\n";
     std::cout << "PASS: real map loop reclaimed disconnected session; duplicate and stale callers refused.\n";
