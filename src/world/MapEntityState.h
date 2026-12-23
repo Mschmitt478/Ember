@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <utility>
 
 namespace ember::map {
 
@@ -44,15 +45,31 @@ struct EntitySnapshot {
     bool operator==(const EntitySnapshot&) const = default;
 };
 
+struct ObjectiveDefinition {
+    std::uint64_t id{};
+    std::vector<std::uint64_t> steps;
+    bool operator==(const ObjectiveDefinition&) const = default;
+};
+
+struct ObjectiveProgress {
+    std::uint64_t id{};
+    std::int32_t map_id{};
+    std::size_t completed{}, total{};
+    bool invalidated = false;
+    [[nodiscard]] bool complete() const { return !invalidated && total && completed == total; }
+    bool operator==(const ObjectiveProgress&) const = default;
+};
+
 struct EntityObservation {
     std::vector<EntitySnapshot> entities;
     bool truncated = false;
+    std::optional<ObjectiveProgress> objective = std::nullopt;
 };
 
 class MapEntityState {
 public:
     enum class Placement { placed, unknown_map, invalid, duplicate, full };
-    enum class Activation { activated, already_active, missing, stale, wrong_map, too_far, not_interactable };
+    enum class Activation { activated, already_active, missing, stale, wrong_map, too_far, not_interactable, prerequisite };
     struct ActivationReply {
         Activation status;
         std::optional<EntitySnapshot> entity = std::nullopt;
@@ -61,6 +78,7 @@ public:
     static constexpr std::size_t max_observed = 16;
     static constexpr float max_radius = 64.f;
     static constexpr float interaction_radius = 4.f;
+    static constexpr std::size_t max_objective_steps = 16;
 
     explicit MapEntityState(std::span<const std::int32_t> maps)
         : maps_(maps.begin(), maps.end()) {}
@@ -79,7 +97,39 @@ public:
         return Placement::placed;
     }
 
-    [[nodiscard]] bool retire(std::uint64_t id) { return entities_.erase(id) == 1; }
+    // One optional ordered synthetic objective is configured before the
+    // map publishes. Steps bind to distinct inactive object lifetimes on
+    // a single served map; no scripting or remote configuration.
+    [[nodiscard]] bool configure_objective(const ObjectiveDefinition& definition) {
+        if(objective_ || !definition.id || definition.steps.size() < 2 ||
+           definition.steps.size() > max_objective_steps) { return false; }
+        Objective candidate;
+        candidate.progress.id = definition.id;
+        candidate.progress.total = definition.steps.size();
+        for(auto id : definition.steps) {
+            const auto it = entities_.find(id);
+            if(it == entities_.end() || it->second.active || it->second.definition.kind != EntityKind::object ||
+               std::find(candidate.steps.begin(),candidate.steps.end(),it->second.handle) != candidate.steps.end()) {
+                return false;
+            }
+            if(candidate.steps.empty()) { candidate.progress.map_id = it->second.definition.map_id; }
+            else if(candidate.progress.map_id != it->second.definition.map_id) { return false; }
+            candidate.steps.push_back(it->second.handle);
+        }
+        objective_ = std::move(candidate);
+        return true;
+    }
+
+    [[nodiscard]] bool retire(std::uint64_t id) {
+        const auto it = entities_.find(id);
+        if(it == entities_.end()) { return false; }
+        if(objective_ && !objective_->progress.complete() &&
+           std::find(objective_->steps.begin(),objective_->steps.end(),it->second.handle) != objective_->steps.end()) {
+            objective_->progress.invalidated = true;
+        }
+        entities_.erase(it);
+        return true;
+    }
 
     // Synthetic one-shot activation, not a game protocol or action script.
     // An observed handle identifies one lifetime, even if an ID is later
@@ -96,6 +146,16 @@ public:
         }
         if(entity.kind != EntityKind::object) { return {Activation::not_interactable}; }
         if(snapshot.active) { return {Activation::already_active,snapshot}; }
+        if(objective_) {
+            const auto step = std::find(objective_->steps.begin(),objective_->steps.end(),target);
+            if(step != objective_->steps.end()) {
+                const auto index = static_cast<std::size_t>(step - objective_->steps.begin());
+                if(objective_->progress.invalidated || index != objective_->progress.completed) {
+                    return {Activation::prerequisite};
+                }
+                ++objective_->progress.completed;
+            }
+        }
         snapshot.active = true;
         return {Activation::activated,snapshot};
     }
@@ -123,6 +183,7 @@ public:
         });
         EntityObservation observation;
         observation.truncated = candidates.size() > max_observed;
+        if(objective_ && objective_->progress.map_id == map_id) { observation.objective = objective_->progress; }
         const auto count = std::min(candidates.size(), max_observed);
         observation.entities.reserve(count);
         for(std::size_t i = 0; i < count; ++i) { observation.entities.push_back(candidates[i].snapshot); }
@@ -130,6 +191,11 @@ public:
     }
 
 private:
+    struct Objective {
+        std::vector<EntityHandle> steps;
+        ObjectiveProgress progress;
+    };
+
     static double distance_squared(EntityPosition a, EntityPosition b) {
         const double dx = static_cast<double>(a.x) - b.x;
         const double dy = static_cast<double>(a.y) - b.y;
@@ -144,6 +210,7 @@ private:
     std::unordered_set<std::int32_t> maps_;
     std::unordered_map<std::uint64_t, EntitySnapshot> entities_;
     std::uint64_t generation_ = 0;
+    std::optional<Objective> objective_;
 };
 
 } // map, ember

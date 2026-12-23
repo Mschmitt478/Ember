@@ -29,7 +29,7 @@ public:
 		detached, not_owned, queue_full, stopped, invalid_position, moved, wrong_map, expired_scope,
 		entity_placed, entity_duplicate, entity_invalid, entity_full, entity_retired, entity_missing,
 		observed, invalid_radius, entity_activated, entity_already_active, entity_stale,
-		entity_too_far, entity_not_interactable
+		entity_too_far, entity_not_interactable, entity_prerequisite
 	};
 
 	struct Reply {
@@ -215,6 +215,7 @@ private:
 					case Activation::wrong_map: return {Result::wrong_map};
 					case Activation::too_far: return {Result::entity_too_far};
 					case Activation::not_interactable: return {Result::entity_not_interactable};
+					case Activation::prerequisite: return {Result::entity_prerequisite};
 				}
 				std::terminate();
 			}

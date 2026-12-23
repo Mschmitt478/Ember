@@ -101,6 +101,10 @@ int Service::run(const boost::program_options::variables_map& args) {
 				return EXIT_FAILURE;
 			}
 		}
+		if(seed.objective && !players.configure_objective(*seed.objective)) {
+			SLOG_ERROR(logger, "Static scenario objective placement failed");
+			return EXIT_FAILURE;
+		}
 		SLOG_INFO(logger, "Local static scenario loaded {} synthetic entities", seed.entities.size());
 	}
 	auto handoff = std::make_shared<map::PlayerHandoff>();

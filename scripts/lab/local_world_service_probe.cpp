@@ -100,21 +100,40 @@ bool exercise(ember::world::Service& world, const boost::program_options::variab
        !expect(mailbox->move_scoped(4242, 9201, end, session), Result::moved)) {
         return false;
     }
-    // A previously configured declarative seed is part of the live map
-    // before the bridge publishes. At the current end location it remains
-    // observable with a wider radius; the next placements are independent.
+    // The loaded scene contains two objects and an actor, plus an ordered
+    // two-step synthetic objective. Demonstrate that the service, not the
+    // test harness, decides whether an activation progresses the objective.
     const WorldEntity seeded_object{8100,4242,{start.x,start.y,start.z},EntityKind::object};
     const WorldEntity seeded_actor{8101,4242,{start.x,start.y,start.z+1},EntityKind::actor};
-    auto seeded = mailbox->observe_entities(9201,8,session);
-    if(seeded.wait_for(2s) != std::future_status::ready) { return false; }
-    const auto seed_view = seeded.get();
-    if(seed_view.status != Result::observed || !seed_view.observation ||
-       definitions(*seed_view.observation) != std::vector{seeded_object,seeded_actor} ||
-       !expect(mailbox->retire_entity(seeded_object.id), Result::entity_retired) ||
-       !expect(mailbox->retire_entity(seeded_actor.id), Result::entity_retired)) {
-        return false;
-    }
-    std::cout << "PASS: real World Service loaded the two declarative synthetic seed entities before publication. No client.\n";
+    const WorldEntity seeded_second{8102,4242,{end.x,end.y,end.z},EntityKind::object};
+    auto view_goal = [&]() -> std::optional<EntityObservation> {
+        auto future = mailbox->observe_entities(9201,8,session);
+        if(future.wait_for(2s) != std::future_status::ready) { return std::nullopt; }
+        auto reply = future.get();
+        if(reply.status != Result::observed) { return std::nullopt; }
+        return std::move(reply.observation);
+    };
+    const auto seed_view = view_goal();
+    if(!seed_view || definitions(*seed_view) != std::vector{seeded_second,seeded_object,seeded_actor} ||
+       !seed_view->objective || *seed_view->objective != ObjectiveProgress{42,4242,0,2,false}) { return false; }
+    std::cout << "PASS: real World Service loaded three declarative synthetic seed entities and ordered objective before publication. No client.\n";
+    const auto last_handle = seed_view->entities[0].handle;
+    const auto first_handle = seed_view->entities[1].handle;
+    if(!expect(mailbox->activate_entity(9201,last_handle,session),Result::entity_prerequisite) ||
+       !expect(mailbox->move_scoped(4242,9201,start,session),Result::moved) ||
+       !expect(mailbox->activate_entity(9201,first_handle,session),Result::entity_activated)) { return false; }
+    const auto partial = view_goal();
+    if(!partial || !partial->objective || *partial->objective != ObjectiveProgress{42,4242,1,2,false} ||
+       !expect(mailbox->move_scoped(4242,9201,end,session),Result::moved) ||
+       !expect(mailbox->activate_entity(9201,last_handle,session),Result::entity_activated) ||
+       !expect(mailbox->activate_entity(9201,last_handle,session),Result::entity_already_active)) { return false; }
+    const auto completed = view_goal();
+    if(!completed || !completed->objective || !completed->objective->complete() ||
+       *completed->objective != ObjectiveProgress{42,4242,2,2,false} ||
+       !expect(mailbox->retire_entity(seeded_object.id),Result::entity_retired) ||
+       !expect(mailbox->retire_entity(seeded_actor.id),Result::entity_retired) ||
+       !expect(mailbox->retire_entity(seeded_second.id),Result::entity_retired)) { return false; }
+    std::cout << "PASS: ordered scenario replay rejected premature activation, progressed 0/2 -> 1/2 -> 2/2, and duplicate did not advance. No client.\n";
     const WorldEntity marker{8001,4242,{end.x,end.y,end.z},EntityKind::object};
     const WorldEntity actor{8002,4242,{end.x+1,end.y,end.z},EntityKind::actor};
     const WorldEntity far{8003,4242,{end.x+30,end.y,end.z},EntityKind::object};
@@ -153,7 +172,8 @@ bool exercise(ember::world::Service& world, const boost::program_options::variab
     if(next_owner.wait_for(2s) != std::future_status::ready) { return false; }
     const auto next_view = next_owner.get();
     if(next_view.status != Result::observed || !next_view.observation || next_view.observation->entities.size() != 2 ||
-       !next_view.observation->entities[0].active || !expect(mailbox->retire_entity(marker.id),Result::entity_retired) ||
+       !next_view.observation->entities[0].active || !next_view.observation->objective ||
+       !next_view.observation->objective->complete() || !expect(mailbox->retire_entity(marker.id),Result::entity_retired) ||
        !expect(mailbox->activate_entity(9201,marker_handle,other),Result::entity_missing)) { return false; }
     std::cout << "PASS: real World Service activated a nearby object once, rejected invalid interactions, and retained state across owner replacement. No client.\n";
     auto retained = mailbox->observe_entities(9201,5,other);
@@ -205,15 +225,19 @@ int main(int argc, char** argv) try {
     if(argc == 3) {
         const std::string_view mode = argv[2];
         auto bridge = std::make_shared<LocalWorldBridge>();
-        if(mode == "--reject-scenario") {
+        if(mode == "--reject-scenario" || mode == "--reject-objective") {
             world.set_local_world_bridge(bridge);
         } else if(mode != "--reject-without-opt-in") {
             return EXIT_FAILURE;
         }
         if(world.run(args) != EXIT_FAILURE || bridge->acquire()) { return EXIT_FAILURE; }
-        std::cout << (mode == "--reject-scenario" ?
-            "PASS: duplicate declarative seed rejected before map publication.\n" :
-            "PASS: scenario seed refused outside local-world opt-in.\n");
+        if(mode == "--reject-scenario") {
+            std::cout << "PASS: duplicate declarative seed rejected before map publication.\n";
+        } else if(mode == "--reject-objective") {
+            std::cout << "PASS: invalid objective rejected before map publication.\n";
+        } else {
+            std::cout << "PASS: scenario seed refused outside local-world opt-in.\n";
+        }
         return EXIT_SUCCESS;
     }
     return exercise(world, args) ? EXIT_SUCCESS : EXIT_FAILURE;

@@ -22,7 +22,7 @@ ScenarioSeed parse(const std::string& text) {
 
 void reject(const std::string& text, Error expected) {
     const auto result = parse(text);
-    require(!result.valid() && result.error == expected && result.entities.empty(),
+    require(!result.valid() && result.error == expected && result.entities.empty() && !result.objective,
             "invalid document yields no partial entities");
 }
 }
@@ -55,5 +55,17 @@ int main() {
     }
     require(parse(capped).entities.size()==MapEntityState::max_entities,"exact capacity allowed");
     reject(capped+"actor 1000 4242 0 0 0\n",Error::invalid_entity);
+    const std::string goal_seed = "ember-scenario 1\nobject 10 4242 0 0 0\nobject 11 4242 0 0 1\nactor 12 4242 0 1 0\nobject 13 4244 0 0 0\n";
+    const auto valid_goal = parse(goal_seed+"objective 42 10 11\n");
+    require(valid_goal.valid() && valid_goal.objective == ObjectiveDefinition{42,{10,11}}, "ordered objective parses");
+    reject(goal_seed+"objective 42 10",Error::invalid_objective);
+    reject(goal_seed+"objective 42 10 10",Error::invalid_objective);
+    reject(goal_seed+"objective 42 10 12",Error::invalid_objective);
+    reject(goal_seed+"objective 42 10 13",Error::invalid_objective);
+    reject(goal_seed+"objective 42 10 99",Error::invalid_objective);
+    reject(goal_seed+"objective 0 10 11",Error::invalid_objective);
+    reject(goal_seed+"objective 42 10 11\nobjective 43 11 10",Error::invalid_objective);
+    reject(goal_seed+"objective 42 10 11\nobject 15 4242 1 1 1",Error::record);
+    std::cout << "PASS: ordered scenario definition rejects missing, duplicate, cross-map or non-object steps atomically.\n";
     std::cout << "PASS: scenario v1 validates all records atomically; strict values, maps, duplicates, limits and unknown directives refused. No client.\n";
 }

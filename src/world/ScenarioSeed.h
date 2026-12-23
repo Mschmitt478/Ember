@@ -16,10 +16,11 @@ namespace ember::map {
 // precedes publication of any entity or world service. No imports, includes,
 // network references, commands, or client data are part of this format.
 struct ScenarioSeed {
-    enum class Error { none, input, size_limit, header, record, invalid_entity };
+    enum class Error { none, input, size_limit, header, record, invalid_entity, invalid_objective };
     std::vector<WorldEntity> entities;
     Error error = Error::none;
     std::size_t line = 0;
+    std::optional<ObjectiveDefinition> objective = std::nullopt;
     [[nodiscard]] bool valid() const { return error == Error::none; }
 };
 
@@ -56,7 +57,7 @@ inline ScenarioSeed parse_scenario_seed(std::istream& input, std::span<const std
         for(std::string field; record >> field;) {
             if(fields.empty() && field.front() == '#') { break; }
             fields.push_back(std::move(field));
-            if(fields.size() > 6) { return fail(Error::record); }
+            if(fields.size() > MapEntityState::max_objective_steps + 2) { return fail(Error::record); }
         }
         if(fields.empty()) { continue; }
         if(!header) {
@@ -66,6 +67,20 @@ inline ScenarioSeed parse_scenario_seed(std::istream& input, std::span<const std
             header = true;
             continue;
         }
+        if(fields[0] == "objective") {
+            if(result.objective || fields.size() < 4) { return fail(Error::invalid_objective); }
+            ObjectiveDefinition objective;
+            if(!scenario_detail::number(fields[1],objective.id)) { return fail(Error::invalid_objective); }
+            for(std::size_t i=2; i<fields.size(); ++i) {
+                std::uint64_t id{};
+                if(!scenario_detail::number(fields[i],id)) { return fail(Error::invalid_objective); }
+                objective.steps.push_back(id);
+            }
+            if(!validation.configure_objective(objective)) { return fail(Error::invalid_objective); }
+            result.objective = std::move(objective);
+            continue;
+        }
+        if(result.objective) { return fail(Error::record); }
         if(fields.size() != 6 || (fields[0] != "object" && fields[0] != "actor")) {
             return fail(Error::record);
         }

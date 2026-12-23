@@ -666,7 +666,7 @@ The local World Service can load a versioned static synthetic scene before
 its mailbox or listener is published. Example: `scripts/lab/scenarios/map-4242.seed`.
 The file is plain text, with header `ember-scenario 1`, then one
 `object|actor <entity-id> <served-map-id> <x> <y> <z>` row per entity.
-Blank lines and whole-line `#` comments are allowed. No imports, scripts,
+An optional final `objective <id> <first-object-id> <next-object-id> ...` row defines an ordered synthetic scene. Blank lines and whole-line `#` comments are allowed. No imports, scripts,
 client data or metadata references. It uses a bounded 16 KiB regular file
 and 128-entity registry. Bad values, duplicate IDs, unavailable maps,
 unknown kinds/directives, malformed or oversized files reject the entire
@@ -679,7 +679,7 @@ is refused without the local-world opt-in. Remove `scenario_file` and
 restart to restore empty-world behavior. The standalone fixture covers
 the format/capacity failure cases; the real World Service smoke uses the
 checked-in synthetic scene, verifies its entities are present, then separately
-verifies duplicate-seed startup and non-opt-in startup are refused.
+verifies duplicate-seed, invalid-objective and non-opt-in startup are refused.
 
 ### M3: first synthetic interaction
 
@@ -701,3 +701,27 @@ replacement, then retires the object and rejects stale or distant actions.
 The standalone entity CTest exercises wrong map/type/scope/range, duplicate
 activation, retirement and reuse with a stale lifetime handle. This is
 server-owned synthetic interaction, not a player-visible game feature.
+
+### M3: ordered synthetic scene replay
+
+An optional single objective defines a deterministic sequence of 2–16 distinct
+inactive object lifetimes on one configured map. All steps must reference
+objects already declared in the seed; actor, missing, cross-map, duplicate
+or zero-ID objective definitions reject the entire file before world
+publication. A scoped observer receives objective ID and progress only on
+its admitted map. Activation of a later step before its prerequisite is
+refused with no mutation. Completing the current step advances exactly once;
+repeat is idempotent. Retiring a step of an unfinished objective invalidates
+the objective instead of completing it or allowing a replacement ID to count.
+Progress is map-local, not a player quest log or persisted game state; it resets
+on a fresh world start, making a synthetic replay reproducible.
+
+The example scene contains two switch-like objects and one passive actor.
+Two fresh real World Service fixtures must observe 0/2, reject the second
+step while near it, move to and activate the first, observe 1/2, move back
+to and activate the second, observe 2/2 complete, and refuse double credit.
+Standalone tests independently replay the sequence twice and assert identical
+final progress and invalidation behavior; malformed objective definitions
+are tested by both the parser and actual service boot. This is original
+asset-free scenario research; no client rendering, NPC quests, rewards or
+combat protocol has been implemented or tested.

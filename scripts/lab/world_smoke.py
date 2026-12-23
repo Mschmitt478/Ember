@@ -173,6 +173,9 @@ def run_bridge_inside():
         seed.write_text("ember-scenario 1\nobject 8100 4242 12 34 56\n"
                         "actor 8100 4242 12 34 57\n", encoding="ascii")
         subprocess.run([probe, str(world_cfg), "--reject-scenario"], cwd=work, timeout=10, check=True)
+        seed.write_text("ember-scenario 1\nobject 8100 4242 12 34 56\n"
+                        "actor 8101 4242 12 34 57\nobjective 42 8100 8101\n", encoding="ascii")
+        subprocess.run([probe, str(world_cfg), "--reject-objective"], cwd=work, timeout=10, check=True)
 
 
 def main():

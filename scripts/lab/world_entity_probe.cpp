@@ -113,6 +113,47 @@ int main() {
     mailbox.close();
     require(canceled.get().status == Result::stopped && mailbox.place_entity(actor).get().status == Result::stopped,
             "close cancels observations and refuses placement");
+    // Independent replay proves the scene state and its prerequisites are
+    // deterministic. A retired unfinished step invalidates the objective.
+    const auto replay = [&]() {
+        PlayerState scene(maps);
+        require(scene.place_entity(object) == MapEntityState::Placement::placed &&
+                scene.place_entity(far) == MapEntityState::Placement::placed &&
+                scene.place_entity(actor) == MapEntityState::Placement::placed, "objective fixture content");
+        require(!scene.configure_objective({42,{object.id,actor.id}}), "actor cannot become an objective step");
+        require(scene.configure_objective({42,{object.id,far.id}}), "ordered objective configured once");
+        require(!scene.configure_objective({43,{far.id,object.id}}), "second objective refused");
+        auto session = std::make_shared<const PlayerLease>();
+        require(scene.attach(4242,7,{30,0,0,0},session) == PlayerState::AttachResult::attached,"objective observer enters");
+        const auto start = scene.observe_entities(7,64,session);
+        require(start && start->objective == ObjectiveProgress{42,4242,0,2,false},"initial goal progress");
+        const auto last_handle = start->entities[0].handle;
+        // Find by ID rather than relying on ordering for the first handle.
+        const auto first = std::find_if(start->entities.begin(),start->entities.end(),[&](const auto& e){return e.definition.id==object.id;});
+        require(first != start->entities.end(),"objective first step observed");
+        require(scene.activate_entity(7,last_handle,session)->status == MapEntityState::Activation::prerequisite,"out-of-order step blocked");
+        require(scene.move(4242,7,{0,0,0,0},session)==PlayerState::MoveResult::moved,"walk to first step");
+        require(scene.activate_entity(7,first->handle,session)->status == MapEntityState::Activation::activated,"first step activates");
+        require(scene.observe_entities(7,4,session)->objective == ObjectiveProgress{42,4242,1,2,false},"goal advances once");
+        require(scene.move(4242,7,{30,0,0,0},session)==PlayerState::MoveResult::moved,"walk to second step");
+        require(scene.activate_entity(7,last_handle,session)->status == MapEntityState::Activation::activated,"second step activates");
+        const auto final = scene.observe_entities(7,4,session)->objective;
+        require(final && final->complete() && final->completed == 2,"goal completes");
+        return *final;
+    };
+    require(replay() == replay(),"fresh independent replays yield identical objective progress");
+    {
+        PlayerState scene(maps);
+        require(scene.place_entity(object)==MapEntityState::Placement::placed && scene.place_entity(far)==MapEntityState::Placement::placed &&
+                scene.configure_objective({43,{object.id,far.id}}),"invalidation fixture setup");
+        require(scene.retire_entity(far.id),"retire unfinished objective step");
+        auto session = std::make_shared<const PlayerLease>();
+        require(scene.attach(4242,7,{},session)==PlayerState::AttachResult::attached,"invalidation observer enters");
+        const auto view = scene.observe_entities(7,5,session);
+        require(view && view->objective && view->objective->invalidated && !view->objective->complete(),"objective invalidated, never falsely completes");
+        require(scene.activate_entity(7,view->entities[0].handle,session)->status == MapEntityState::Activation::prerequisite,"invalidated objective cannot advance");
+    }
+    std::cout << "PASS: independent objective replays complete identically; retirement invalidates unfinished goal. No client.\n";
     std::cout << "PASS: bounded one-shot interaction rejects wrong scope, map, type, range and stale lifetime; repeat is idempotent. No client.\n";
     std::cout << "PASS: map-owned static entities, scoped proximity, movement, independent lifetime, retirement, stable bounds and shutdown. No client.\n";
 }

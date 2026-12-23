@@ -99,6 +99,7 @@ public:
 	}
 
 	[[nodiscard]] MapEntityState::Placement place_entity(const WorldEntity& entity) { return entities_.place(entity); }
+	[[nodiscard]] bool configure_objective(const ObjectiveDefinition& objective) { return entities_.configure_objective(objective); }
 	[[nodiscard]] bool retire_entity(std::uint64_t id) { return entities_.retire(id); }
 
 	// Only a live scoped owner can observe entities. The map state selects
