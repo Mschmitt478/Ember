@@ -13,6 +13,7 @@ This lab targets a single local WoW 1.12.1 (5875) player. `development` is the c
 | M0b | Develop a local-only smoke command that starts Fusion with a disposable database and locally supplied data. | Seed twice from scratch; verify declared service health; time out and clean up safely; show startup logs and separate observed from skipped checks. |
 | M1 | Prove real world entry. | A 5875 client chooses a character, enters a starter area, and the world service owns the player session. A packet, realm-list entry, or placeholder success alone does not pass. |
 | M2 | Persist one player. | Walk, log out, reconnect at the saved position; report failure cleanly when the world handoff fails. |
+| M3 | Independently owned map entities. | Asset-free fixtures observe nearby synthetic entities through the live map service, move away, and retire objects without affecting the player. |
 
 Finish the current ticket before implementing a dependent ticket. The worker may independently build, test and draft one narrow change per run. The author cannot certify their own change: independent review and real checks are required before merge. A run must leave the SHA, commands/results or links to logs, known limitations, and one next action. Two unchanged failures → mark blocked and stop retrying until a relevant input changes. Do not weaken checks, broaden permissions, bypass controls, handle credentials, or deploy to the retro LAN.
 
@@ -636,3 +637,111 @@ checkpoint, advances the in-memory position, then deliberately drops the
 session without either final save. Cold Fusion and MySQL restart must
 restore the periodic checkpoint, not the later unsaved coordinate. This
 models lost session state, not a literal power outage or a client test.
+
+### M3: world entity ownership and spatial observation
+
+This stacked draft starts from the verified M2 server checkpoint
+`cf65622940cd5be73793db2b88b8c1f85f5d61b0`. A map-owned registry of static
+synthetic actors and objects is independent of the player lifetime.
+Its process-local mailbox supports trusted content placement, retirement
+and observation from a live scoped player's authoritative position.
+A query is restricted to the player's current map and finite 0–64 radius;
+results are nearest-first, tie-broken by ID, and limited to 16, with a
+truncation flag. Registry capacity is 128. Missing maps, duplicate or
+invalid IDs, non-finite positions, stale scopes and saturated or closed
+mailboxes are rejected. No client packets, assets, NPC dialogue, combat,
+external API or world-data imports; default worlds contain no added objects.
+
+Replay the isolated `python3 scripts/lab/world_smoke.py --image ember-lab-fusion:local`
+with the exact candidate built. Its real World Service probe places synthetic
+entities, observes proximity, replaces a player owner, retires one entity,
+moves to a different entity and shuts down. The separate CTest probe
+checks cross-map exclusion, stable ordering, capacity and stale ownership.
+The declarative scene and interaction capabilities below build on this
+foundation; no original client or asset-dependent testing.
+
+### M3: declarative static scenario seed (opt-in)
+
+The local World Service can load a versioned static synthetic scene before
+its mailbox or listener is published. Example: `scripts/lab/scenarios/map-4242.seed`.
+The file is plain text, with header `ember-scenario 1`, then one
+`object|actor <entity-id> <served-map-id> <x> <y> <z>` row per entity.
+An optional final `objective <id> <first-object-id> <next-object-id> ...` row defines an ordered synthetic scene. Blank lines and whole-line `#` comments are allowed. No imports, scripts,
+client data or metadata references. It uses a bounded 16 KiB regular file
+and 128-entity registry. Bad values, duplicate IDs, unavailable maps,
+unknown kinds/directives, malformed or oversized files reject the entire
+seed before publication. Empty seed path defaults to the original empty map.
+
+In an isolated test profile, enable Fusion's existing `[lab] local_world = true`
+and supply `scenario_file = /absolute/path/to/map-4242.seed` under the
+World Service `[world]` config for served synthetic map 4242. A seed
+is refused without the local-world opt-in. Remove `scenario_file` and
+restart to restore empty-world behavior. The standalone fixture covers
+the format/capacity failure cases; the real World Service smoke uses the
+checked-in synthetic scene, verifies its entities are present, then separately
+verifies duplicate-seed, invalid-objective and non-opt-in startup are refused.
+
+### M3: first synthetic interaction
+
+An observed static object has a process-local lifetime handle (entity ID
+and generation), plus its current activation state. The map mailbox accepts
+one synthetic activation from an admitted scoped player, using the live
+map and authoritative position. It validates the current lifetime, same
+map, 4-unit range, and object type before changing inactive to active.
+Repeated activation is idempotent; actor activation is refused. A retired
+ID may be used for a new lifetime; an old handle cannot target it. The
+object's activated state survives player departure/replacement but is
+intentionally not persisted across world restart. Handles belong to the
+current map service/mailbox generation and must be discarded when it stops.
+No game client packets, NPC dialogue, item rewards, scripting, or external
+operator access are defined here.
+
+The isolated world fixture observes, activates, re-observes on ownership
+replacement, then retires the object and rejects stale or distant actions.
+The standalone entity CTest exercises wrong map/type/scope/range, duplicate
+activation, retirement and reuse with a stale lifetime handle. This is
+server-owned synthetic interaction, not a player-visible game feature.
+
+### M3: ordered synthetic scene replay
+
+An optional single objective defines a deterministic sequence of 2–16 distinct
+inactive object lifetimes on one configured map. All steps must reference
+objects already declared in the seed; actor, missing, cross-map, duplicate
+or zero-ID objective definitions reject the entire file before world
+publication. A scoped observer receives objective ID and progress only on
+its admitted map. Activation of a later step before its prerequisite is
+refused with no mutation. Completing the current step advances exactly once;
+repeat is idempotent. Retiring a step of an unfinished objective invalidates
+the objective instead of completing it or allowing a replacement ID to count.
+Progress is map-local, not a player quest log or persisted game state; it resets
+on a fresh world start, making a synthetic replay reproducible.
+
+The example scene contains two switch-like objects and one passive actor.
+Two fresh real World Service fixtures must observe 0/2, reject the second
+step while near it, move to and activate the first, observe 1/2, move back
+to and activate the second, observe 2/2 complete, and refuse double credit.
+Standalone tests independently replay the sequence twice and assert identical
+final progress and invalidation behavior; malformed objective definitions
+are tested by both the parser and actual service boot. This is original
+asset-free scenario research; no client rendering, NPC quests, rewards or
+combat protocol has been implemented or tested.
+
+
+### M3: scoped view projection
+
+A trusted in-process consumer can request a bounded delta of its current
+observable view through the map mailbox. The map owns one cursor per admitted
+player lifetime, independent of the full observation query. The first request,
+a changed radius, an explicit resync, and a replacement session return a reset
+with the entire observable window. The consumer clears its prior view on reset;
+otherwise it removes departed lifetime handles and applies added/changed entity
+snapshots. The returned ordered handle list, truncation flag and optional
+objective are the current authoritative view, including absent objectives.
+A removal means no longer in the bounded view, not necessarily global retirement.
+ID reuse produces an old-handle removal and a new-lifetime insertion. A suppressed
+or lost response requires an explicit resync before applying further deltas.
+Invalid, stale and unowned requests do not advance the baseline; detaching or
+reaping a session discards its cursor. No network protocol, rendering or client
+visibility is implemented here. The standalone and real-service fixtures verify
+initial/reset behavior, no-op observation, activation and objective progress,
+movement/retirement deltas, and session replacement.

@@ -10,6 +10,7 @@
 #include "ServiceContextImpl.h"
 #include "MapRunner.h"
 #include "MapPlayerHandoff.h"
+#include "ScenarioSeed.h"
 #include "LocalWorldBridge.h"
 #include "DBCRequired.h"
 #include "utilities/Utility.h"
@@ -26,6 +27,8 @@
 #include <thread>
 #include <vector>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <cstdlib>
 
 namespace opts = boost::program_options;
@@ -68,6 +71,42 @@ int Service::run(const boost::program_options::variables_map& args) {
 	print_maps(maps, ctx->dbcs->map, logger);
 
 	map::PlayerState players(maps);
+	const auto scenario_file = args["world.scenario_file"].as<std::string>();
+	if(!scenario_file.empty()) {
+		// Explicit local-only profile; fail before publishing the world or
+		// opening listeners. Even a malformed tail cannot partially seed it.
+		if(!local_world_) {
+			SLOG_ERROR(logger, "Static scenario seed requires local world opt-in");
+			return EXIT_FAILURE;
+		}
+		std::error_code ec;
+		const auto status = std::filesystem::symlink_status(scenario_file, ec);
+		if(ec || !std::filesystem::is_regular_file(status)) {
+			SLOG_ERROR(logger, "Static scenario seed is not a regular file");
+			return EXIT_FAILURE;
+		}
+		std::ifstream input(scenario_file, std::ios::binary);
+		if(!input) {
+			SLOG_ERROR(logger, "Static scenario seed could not be opened");
+			return EXIT_FAILURE;
+		}
+		const auto seed = map::parse_scenario_seed(input, maps);
+		if(!seed.valid()) {
+			SLOG_ERROR(logger, "Static scenario seed rejected at line {}", seed.line);
+			return EXIT_FAILURE;
+		}
+		for(const auto& entity : seed.entities) {
+			if(players.place_entity(entity) != map::MapEntityState::Placement::placed) {
+				SLOG_ERROR(logger, "Static scenario seed placement failed");
+				return EXIT_FAILURE;
+			}
+		}
+		if(seed.objective && !players.configure_objective(*seed.objective)) {
+			SLOG_ERROR(logger, "Static scenario objective placement failed");
+			return EXIT_FAILURE;
+		}
+		SLOG_INFO(logger, "Local static scenario loaded {} synthetic entities", seed.entities.size());
+	}
 	auto handoff = std::make_shared<map::PlayerHandoff>();
 	auto binding = local_world_ ? local_world_->publish(handoff) : nullptr;
 	if(local_world_ && !binding) {
@@ -132,7 +171,8 @@ opts::options_description Service::options() {
 		("nsd.host", opts::value<std::string>()->required())
 		("nsd.port", opts::value<std::uint16_t>()->required())
 		("world.id", opts::value<std::uint32_t>()->required())
-		("world.map_id", opts::value<std::vector<std::int32_t>>()->required());
+		("world.map_id", opts::value<std::vector<std::int32_t>>()->required())
+		("world.scenario_file", opts::value<std::string>()->default_value(""));
 	return opts;
 }
 

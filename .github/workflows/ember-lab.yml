@@ -3,7 +3,7 @@ name: Ember lab
 
 on:
   pull_request:
-    branches: [lab/integration]
+    branches: [lab/integration, lab/m2-position-persistence]
 
 permissions:
   contents: read

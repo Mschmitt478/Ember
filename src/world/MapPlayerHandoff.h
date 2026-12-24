@@ -26,7 +26,10 @@ class PlayerHandoff {
 public:
 	enum class Result {
 		attached, unknown_map, invalid_character, already_owned,
-		detached, not_owned, queue_full, stopped, invalid_position, moved, wrong_map, expired_scope
+		detached, not_owned, queue_full, stopped, invalid_position, moved, wrong_map, expired_scope,
+		entity_placed, entity_duplicate, entity_invalid, entity_full, entity_retired, entity_missing,
+		observed, invalid_radius, entity_activated, entity_already_active, entity_stale,
+		entity_too_far, entity_not_interactable, entity_prerequisite, entity_delta
 	};
 
 	struct Reply {
@@ -38,6 +41,9 @@ public:
 		std::optional<PlayerState::Player> arrival = std::nullopt;
 		// Copy of the position actually applied by the map owner.
 		std::optional<PlayerState::Player> movement = std::nullopt;
+		std::optional<EntityObservation> observation = std::nullopt;
+		std::optional<EntitySnapshot> activated = std::nullopt;
+		std::optional<EntityViewDelta> delta = std::nullopt;
 	};
 
 	explicit PlayerHandoff(std::size_t capacity = 32) : capacity_(capacity) {}
@@ -73,6 +79,35 @@ public:
 		return enqueue({Operation::leave, character_id, 0, {}, scope, {}});
 	}
 
+	// Trusted in-process world content producer only. No network RPC or
+	// user command accepts placement/retirement requests.
+	[[nodiscard]] std::future<Reply> place_entity(WorldEntity entity) {
+		return enqueue({Operation::place_entity, entity.id, entity.map_id,
+		                {entity.position.x,entity.position.y,entity.position.z,0}, {}, {}, entity.kind});
+	}
+
+	[[nodiscard]] std::future<Reply> retire_entity(std::uint64_t id) {
+		return enqueue({Operation::retire_entity, id, 0, {}, {}, {}});
+	}
+
+	[[nodiscard]] std::future<Reply> observe_entities(std::uint64_t character_id, float radius,
+	                                                std::weak_ptr<const PlayerLease> scope) {
+		return enqueue({Operation::observe_entities, character_id, 0, {}, scope, {}, EntityKind::object, radius});
+	}
+
+	[[nodiscard]] std::future<Reply> observe_entity_delta(std::uint64_t character_id, float radius,
+		std::weak_ptr<const PlayerLease> scope, bool reset = false) {
+		return enqueue({Operation::observe_entity_delta, character_id, 0, {}, scope, {},
+						EntityKind::object, radius, {}, reset});
+	}
+
+	// The caller presents a handle from a prior observation. Only the live
+	// player's authoritative map and position determine whether it can act.
+	[[nodiscard]] std::future<Reply> activate_entity(std::uint64_t character_id, EntityHandle target,
+	                                                std::weak_ptr<const PlayerLease> scope) {
+		return enqueue({Operation::activate_entity, character_id, 0, {}, scope, {}, EntityKind::object, 0.f, target});
+	}
+
 	// Single consumer. A fixed batch limits work per tick even if producers
 	// refill the queue while this batch is executing.
 	void apply_pending(PlayerState& players) {
@@ -102,15 +137,19 @@ public:
 	}
 
 private:
-	enum class Operation { enter, move, leave };
+	enum class Operation { enter, move, leave, place_entity, retire_entity, observe_entities, activate_entity, observe_entity_delta };
 
 	struct Request {
 		Operation operation;
-		std::uint64_t character_id;
+		std::uint64_t subject_id;
 		std::int32_t map_id;
 		SpawnPosition position;
 		PlayerScope scope;
 		std::promise<Reply> reply;
+		EntityKind kind = EntityKind::object;
+		float radius = 0.f;
+		EntityHandle target{};
+		bool reset_view = false;
 	};
 
 	std::future<Reply> enqueue(Request request) {
@@ -129,15 +168,15 @@ private:
 	static Reply apply(PlayerState& players, const Request& request) {
 		switch(request.operation) {
 			case Operation::enter: {
-				const auto status = attach(players, request.map_id, request.character_id,
+				const auto status = attach(players, request.map_id, request.subject_id,
 				                           request.position, request.scope);
 				return {status, std::nullopt,
-				        status == Result::attached ? players.find(request.character_id) : std::nullopt};
+				        status == Result::attached ? players.find(request.subject_id) : std::nullopt};
 			}
 			case Operation::move: {
 				using Move = PlayerState::MoveResult;
-				switch(players.move(request.map_id, request.character_id, request.position, request.scope)) {
-					case Move::moved: return {Result::moved, std::nullopt, std::nullopt, players.find(request.character_id)};
+				switch(players.move(request.map_id, request.subject_id, request.position, request.scope)) {
+					case Move::moved: return {Result::moved, std::nullopt, std::nullopt, players.find(request.subject_id)};
 					case Move::not_owned: return {Result::not_owned};
 					case Move::wrong_map: return {Result::wrong_map};
 					case Move::invalid_position: return {Result::invalid_position};
@@ -145,11 +184,53 @@ private:
 				std::terminate();
 			}
 			case Operation::leave: {
-				const auto departed = players.find(request.character_id);
-				if(!departed || !players.detach(request.character_id, request.scope)) {
+				const auto departed = players.find(request.subject_id);
+				if(!departed || !players.detach(request.subject_id, request.scope)) {
 					return {Result::not_owned};
 				}
 				return {Result::detached, departed};
+			}
+			case Operation::place_entity: {
+				const WorldEntity entity{request.subject_id, request.map_id,
+				    {request.position.x,request.position.y,request.position.z}, request.kind};
+				using Placement = MapEntityState::Placement;
+				switch(players.place_entity(entity)) {
+					case Placement::placed: return {Result::entity_placed};
+					case Placement::unknown_map: return {Result::unknown_map};
+					case Placement::invalid: return {Result::entity_invalid};
+					case Placement::duplicate: return {Result::entity_duplicate};
+					case Placement::full: return {Result::entity_full};
+				}
+				std::terminate();
+			}
+			case Operation::retire_entity:
+				return {players.retire_entity(request.subject_id) ? Result::entity_retired : Result::entity_missing};
+			case Operation::observe_entities: {
+				if(!MapEntityState::valid_radius(request.radius)) { return {Result::invalid_radius}; }
+				auto observation = players.observe_entities(request.subject_id, request.radius, request.scope);
+				return {observation ? Result::observed : Result::not_owned, std::nullopt,
+				        std::nullopt, std::nullopt, std::move(observation)};
+			}
+			case Operation::observe_entity_delta: {
+				if(!MapEntityState::valid_radius(request.radius)) { return {Result::invalid_radius}; }
+				auto delta = players.observe_entity_delta(request.subject_id,request.radius,request.scope,request.reset_view);
+				return {delta ? Result::entity_delta : Result::not_owned, {}, {}, {}, {}, {}, std::move(delta)};
+			}
+			case Operation::activate_entity: {
+				auto action = players.activate_entity(request.subject_id, request.target, request.scope);
+				if(!action) { return {Result::not_owned}; }
+				using Activation = MapEntityState::Activation;
+				switch(action->status) {
+					case Activation::activated: return {Result::entity_activated, {}, {}, {}, {}, std::move(action->entity)};
+					case Activation::already_active: return {Result::entity_already_active, {}, {}, {}, {}, std::move(action->entity)};
+					case Activation::missing: return {Result::entity_missing};
+					case Activation::stale: return {Result::entity_stale};
+					case Activation::wrong_map: return {Result::wrong_map};
+					case Activation::too_far: return {Result::entity_too_far};
+					case Activation::not_interactable: return {Result::entity_not_interactable};
+					case Activation::prerequisite: return {Result::entity_prerequisite};
+				}
+				std::terminate();
 			}
 		}
 		std::terminate();

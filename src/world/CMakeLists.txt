@@ -11,6 +11,8 @@ set(LIBRARY_HDR
     Service.h
     MapRunner.h
     MapPlayerState.h
+    MapEntityState.h
+    ScenarioSeed.h
     MapPlayerHandoff.h
     LocalWorldBridge.h
     LocalPositionWriter.h
