@@ -1,3 +1,6 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+
+See [independent fork, licensing and contribution boundaries](Fork-Compliance.md) for the lab compliance gate.
 # Ember lab: operating guide
 
 This lab targets a single local WoW 1.12.1 (5875) player. `development` is the clean upstream mirror. `lab/integration` is the lab baseline. Work goes into draft pull requests from `lab/*` branches against `lab/integration`, never straight onto either baseline.
@@ -517,3 +520,119 @@ and https://github.com/cmangos/mangos-classic/blob/master/src/game/Reputation/Re
 The live-roster probe serializes the same helper and verifies opcode order,
 lengths, bind coordinates and zero initial state, then performs movement.
 Actual stock client entry remains a separate acceptance test.
+
+### M2: explicit logout saves the admitted map position (candidate)
+
+The separate `lab/m2-position-persistence` branch is based on the actual
+client-accepted M1 commit `940bf08d2ef2fe33641cf50364cb9273d20b7ac8`.
+Its first slice is intentionally limited to explicit logout: new movement
+stops, already queued movement drains through the map mailbox, and the
+last acknowledged position is compared-and-set in the character row by a
+bounded character-service-owned writer before the logout-complete packet.
+An in-flight save retains the player lease until the database operation
+finishes. Wrong account, realm, map, stale prior position and non-finite
+coordinates cannot change the row. No network RPC or auth changes.
+The opted-in local Fusion profile alone publishes the writer. The solo
+fixture adds only column-level UPDATE on the disposable character position;
+the remaining existing service access stays read-only.
+
+After building the exact candidate, replay the cold restart fixture:
+
+```sh
+python3 scripts/lab/character_smoke.py --image ember-lab-fusion:local --persist
+```
+
+The fixture uses owned synthetic data and a temporary isolated MySQL.
+It saves the final position reached through the production helper, checks
+wrong-identity/stale/invalid writes, fully stops Fusion, restarts the actual
+Character Service against that same database and retrieves the saved
+roster position. It is not an original-client test. The user-facing check
+is to walk to a distinct location, log out normally, reselect Emberwalker,
+and check the saved location. A forced disconnect can still lose unacknowledged movement; restarting the
+entire default disposable launcher creates a fresh database by design.
+
+### M2: opt-in durable local realm
+
+The default playtest remains disposable. To retain this solo character's
+database and generated local account, select a **new or previously
+initialized private state directory**:
+
+```sh
+python3 scripts/lab/solo_playtest.py --engine podman \
+  --image ember-lab-fusion:local \
+  --client-data /path/to/locally-owned/5875/Data \
+  --state-dir "$HOME/ember-solo-state"
+```
+
+Use the same state directory and original MySQL image/engine on each
+subsequent run. The first start creates a uniquely labelled named volume
+and stores a private manifest (directory mode 0700, file mode 0600); the
+second start reuses that database and local credentials without reseeding.
+Explicit logout commits position before sending success; stop the server
+normally after logout. Ctrl-C stops and removes the transient service and
+database containers but does not remove the persistent volume. No network
+interfaces/port exposure changes. Do not commit the manifest, share its
+credentials, or delete the volume unless you intend to reset progress.
+The launcher refuses arbitrary, incomplete, missing, mismatched or busy
+state instead of silently starting over.
+
+Use `python3 scripts/lab/solo_playtest.py --persistent-check` with a built
+image and local MySQL image to exercise three separate temporary synthetic
+realms: live character roster, map movement and production logout,
+session-disconnect, or periodic save, clean stop of both services and MySQL, fresh
+containers using the retained volume, and exact saved position retrieved
+via the new live roster. Each fixture removes only its own uniquely labelled
+generated volume. No proprietary client or assets are used.
+
+### M2: best-effort disconnect checkpoint
+
+An ordinary session teardown now submits the last *observed* map
+acknowledgment, not queued or unobserved movement. The realm executor does
+not wait for the database. The writer retains the previous ownership lease
+through the conditional write and rejects overlapping owners while held;
+no duplicate write occurs if explicit logout already submitted one or
+failed. The same scoped CAS prevents stale writes. A reconnect that races an unfinished save is rejected while the old map
+lease is held. After the replacement acquires the map lease, the realm
+now makes a second authenticated roster read within the original
+five-second admission deadline. World initialization is sent only if the
+fresh eligible row confirms the admitted map, position and relevant
+identity fields. A stale snapshot returns to the character list for a
+fresh retry rather than rendering an old spawn. Distinct attempt IDs
+ignore late roster callbacks. This is a process-local consistency check,
+not support for concurrent external database editors. Queue refusal,
+writer errors, service loss or a hard process crash can lose the latest
+position; do not treat this as guaranteed crash recovery. Explicit logout
+remains the reliable way to wait for a confirmed save.
+
+The synthetic `--persistent-check` repeats the cold-start restore path
+with a distinct disconnect fixture and a deliberately unacknowledged
+next position. The standalone probe also holds the backend write open,
+rejects a replacement owner until it completes, and verifies no duplicate
+submission. This does not establish network-client behavior or legal
+permission to use any proprietary software.
+
+The standalone reconnect test models a roster fetched before the pending
+write, then admitted after it completes; revalidation refuses that stale
+row and accepts the exact saved position on a fresh retry. The database
+fixture performs the same comparison against an actual committed MySQL
+row, with the cold roster returned by a separate Character Service.
+
+### M2: periodic recovery point
+
+The opt-in solo profile now checkpoints a changed, map-acknowledged
+position at most once per 30 seconds per session. The realm polls dirty
+idle sessions once a second, never waits for the database, and starts no
+second write while the first is outstanding. Only an acknowledged database
+commit advances the CAS baseline; explicit logout waits for this pending
+commit and saves any newer acknowledged motion from the new baseline.
+A disconnect during an outstanding periodic write retains that save's
+lease and does not enqueue a conflicting CAS. Failures close the session
+rather than report an uncertain save. Uncommitted motion (including recent
+movement during that write) can still be lost; the interval is not an
+absolute storage guarantee under backend failure or scheduling delay.
+
+The additional independent synthetic persistence fixture commits a periodic
+checkpoint, advances the in-memory position, then deliberately drops the
+session without either final save. Cold Fusion and MySQL restart must
+restore the periodic checkpoint, not the later unsaved coordinate. This
+models lost session state, not a literal power outage or a client test.

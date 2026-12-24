@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <shared/database/objects/CharacterPosition.h>
 #include <optional>
 #include <string>
 #include <vector>
@@ -32,6 +33,7 @@ public:
 	virtual void restore(std::uint64_t id) const = 0;
 	virtual void create(const Character& character) const = 0;
 	virtual void update(const Character& character) const = 0;
+	virtual bool checkpoint_position(const PositionCheckpoint& checkpoint) const = 0;
 	virtual int count(std::uint32_t account_id, std::uint32_t realm_id) const = 0;
 	virtual ~CharacterDAO() = default;
 };

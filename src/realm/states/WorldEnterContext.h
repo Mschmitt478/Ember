@@ -16,7 +16,7 @@
 namespace ember::realm::world_enter {
 
 enum class State {
-	initiated, waiting_roster, waiting_world, entered
+	initiated, waiting_roster, waiting_world, validating_roster, entered, saving_position
 };
 
 struct Context {
@@ -27,6 +27,7 @@ struct Context {
 	std::optional<LocalPlayerEntry> local_entry;
 	bool active_mover = true;
 	bool movement_timer = false;
+	bool checkpoint_timer = false;
 	bool movement_logged = false;
 };
 

@@ -10,6 +10,7 @@
 
 #include "CharacterService.h"
 #include "CharacterHandler.h"
+#include "../world/LocalWorldBridge.h"
 #include <dbcreader/Storage.h>
 #include <conpool/ConnectionPool.h>
 #include <conpool/drivers/AutoSelect.h>
@@ -25,6 +26,7 @@ struct ServiceContext::Impl {
 	std::unique_ptr<thread::ThreadPool> thread_pool;
 	std::unique_ptr<connection_pool::Pool<drivers::DriverType>> conn_pool;
 	std::unique_ptr<dal::CharacterDAO> character_dao;
+	std::unique_ptr<map::LocalWorldBridge::WriterRegistration> local_position_writer;
 	std::unique_ptr<spark::Server> spark;
 	std::unique_ptr<CharacterHandler> character_handler;
 	std::unique_ptr<CharacterService> character_service;

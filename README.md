@@ -1,3 +1,6 @@
+> **Independent experimental fork (AI-assisted research).**
+> This is not the official Ember project or a Blizzard product. The original project is [EmberEmu/Ember](https://github.com/EmberEmu/Ember). The lab branches preserve the original MPL 2.0 license and attribution; upstream contributor policy and support links below refer to the upstream project. See [fork compliance and contribution boundaries](docs/Fork-Compliance.md) and [lab documentation](docs/Ember-Lab.md).
+
 <p align="center">
 <img src="docs/assets/header_medres.png" width="464" title="Ember"/><br />
 <h2 align="center">🔥 High-performance, distributed emulator for WoW 1.12</h2>

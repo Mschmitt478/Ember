@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Two fixed host-loopback connections into the disposable no-network realm.
 
 This is a transparent byte stream, not an authentication or game-protocol

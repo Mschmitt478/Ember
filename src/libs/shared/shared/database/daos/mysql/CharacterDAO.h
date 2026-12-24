@@ -274,6 +274,36 @@ public:
 		throw exception(e.what());
 	}
 
+	bool checkpoint_position(const PositionCheckpoint& checkpoint) const override try {
+		if(!checkpoint.valid() || checkpoint.before == checkpoint.after) {
+			return false;
+		}
+		// A single conditional statement protects the scoped row and avoids
+		// overwriting concurrent edits to character appearance or progression.
+		constexpr std::string_view query =
+			"UPDATE characters SET x=?, y=?, z=?, o=? "
+			"WHERE id=? AND account_id=? AND realm_id=? AND map=? "
+			"AND deletion_date IS NULL AND (flags & 24580)=0 "
+			"AND x=? AND y=? AND z=? AND o=?";
+		auto conn = pool_.try_acquire_for(5s);
+		auto* stmt = driver_->prepare_cached(*conn, query);
+		stmt->setDouble(1, checkpoint.after.x);
+		stmt->setDouble(2, checkpoint.after.y);
+		stmt->setDouble(3, checkpoint.after.z);
+		stmt->setDouble(4, checkpoint.after.orientation);
+		stmt->setUInt64(5, checkpoint.character_id);
+		stmt->setUInt(6, checkpoint.account_id);
+		stmt->setUInt(7, checkpoint.realm_id);
+		stmt->setUInt(8, checkpoint.map_id);
+		stmt->setDouble(9, checkpoint.before.x);
+		stmt->setDouble(10, checkpoint.before.y);
+		stmt->setDouble(11, checkpoint.before.z);
+		stmt->setDouble(12, checkpoint.before.orientation);
+		return stmt->executeUpdate() == 1;
+	} catch(const std::exception& e) {
+		throw exception(e.what());
+	}
+
 	int count(std::uint32_t account_id, std::uint32_t realm_id) const override try {
 		constexpr std::string_view full_query =
 			"SELECT COUNT(*) AS count FROM characters WHERE deletion_date IS NULL "

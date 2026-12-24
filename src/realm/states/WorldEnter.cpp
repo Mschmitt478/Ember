@@ -177,6 +177,19 @@ void local_entry_failed(ClientContext& ctx) {
 	ctx.state_update(ClientState::cs_character_list);
 }
 
+// Distinct attempt IDs prevent a late first roster response from being
+// mistaken for the fresh read taken after acquiring map ownership.
+void request_local_roster(ClientContext& ctx, Context& state) {
+	state.attempt = ++ctx.local_login_attempt;
+	const auto ident = ctx.handler().ident();
+	const auto attempt = state.attempt;
+	const auto& dispatcher = ctx.dispatcher;
+	ctx.character_rpc.retrieve_characters(ctx.account->id,
+		[dispatcher, ident, attempt](auto status, auto characters) {
+			dispatcher.post(ident, PlayerLoginRoster(attempt, status, std::move(characters)));
+		});
+}
+
 void initiate_player_login(ClientContext& ctx, const PlayerLogin& event) {
 	auto& state = std::get<Context>(ctx.state_ctx);
 	if(!ctx.local_world) {
@@ -192,22 +205,16 @@ void initiate_player_login(ClientContext& ctx, const PlayerLogin& event) {
 		return;
 	}
 	state.character_id = event.character_id_;
-	state.attempt = ++ctx.local_login_attempt;
 	state.state = State::waiting_roster;
 	state.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-	const auto ident = ctx.handler().ident();
-	const auto attempt = state.attempt;
-	const auto& dispatcher = ctx.dispatcher;
-	ctx.character_rpc.retrieve_characters(ctx.account->id,
-		[dispatcher, ident, attempt](auto status, auto characters) {
-			dispatcher.post(ident, PlayerLoginRoster(attempt, status, std::move(characters)));
-		});
+	request_local_roster(ctx, state);
 	ctx.start_timer(std::chrono::milliseconds(50));
 }
 
 void local_roster_ready(ClientContext& ctx, const PlayerLoginRoster& result) {
 	auto& state = std::get<Context>(ctx.state_ctx);
-	if(!ctx.local_world || state.state != State::waiting_roster || state.attempt != result.attempt) {
+	if(!ctx.local_world || (state.state != State::waiting_roster && state.state != State::validating_roster) ||
+	   state.attempt != result.attempt) {
 		return;
 	}
 	if(!ctx.account || result.status != rpc::Character::Status::ok ||
@@ -220,6 +227,19 @@ void local_roster_ready(ClientContext& ctx, const PlayerLoginRoster& result) {
 	auto mailbox = ctx.local_world->acquire();
 	if(!selected || !mailbox) {
 		local_entry_failed(ctx);
+		return;
+	}
+	if(state.state == State::validating_roster) {
+		if(!state.local_entry || !state.local_entry->bound_to(mailbox) ||
+		   !state.local_entry->confirms_roster(*selected)) {
+			LOG_WARN(ctx.logger, "Local roster changed during map admission for character {}; retry entry", state.character_id);
+			local_entry_failed(ctx);
+			return;
+		}
+		ctx.cancel_timer();
+		state.state = State::entered;
+		send_initial_world(ctx, state.local_entry->spawn(), true, state.local_entry->character().zone);
+		LOG_INFO(ctx.logger, "Local world entry acknowledged for character {} (roster revalidated)", state.character_id);
 		return;
 	}
 	state.local_entry.emplace(std::move(mailbox), std::move(*selected));
@@ -244,9 +264,24 @@ void poll_local_motion(ClientContext& ctx) {
 		         state.character_id, position.x, position.y, position.z);
 		state.movement_logged = true;
 	}
-	if(motion == Motion::pending && !state.movement_timer) {
+	using Checkpoint = LocalPlayerEntry::Checkpoint;
+	const auto checkpoint = state.local_entry->poll_checkpoint(ctx.local_world->acquire_writer());
+	if(checkpoint == Checkpoint::failed) {
+		LOG_ERROR(ctx.logger, "Local periodic position checkpoint failed for character {}", state.character_id);
+		ctx.state_update(ClientState::cs_session_closed);
+		return;
+	}
+	if(checkpoint == Checkpoint::saved) {
+		LOG_DEBUG(ctx.logger, "Local periodic position checkpoint committed for character {}", state.character_id);
+	}
+	if((motion == Motion::pending || checkpoint == Checkpoint::pending) && !state.movement_timer) {
 		state.movement_timer = true;
+		state.checkpoint_timer = false;
 		ctx.start_timer(std::chrono::milliseconds(50));
+	} else if(state.local_entry->checkpoint_pending_or_dirty() && !state.movement_timer && !state.checkpoint_timer) {
+		// An idle but dirty character still saves when the interval expires.
+		state.checkpoint_timer = true;
+		ctx.start_timer(std::chrono::seconds(1));
 	}
 }
 
@@ -264,14 +299,51 @@ void handle_local_motion(ClientContext& ctx) {
 	poll_local_motion(ctx);
 }
 
+void poll_local_logout(ClientContext& ctx) {
+	auto& state = std::get<Context>(ctx.state_ctx);
+	if(!state.local_entry || !state.local_entry->bound_to(ctx.local_world->acquire())) {
+		ctx.state_update(ClientState::cs_session_closed);
+		return;
+	}
+	using Logout = LocalPlayerEntry::Logout;
+	switch(state.local_entry->poll_logout(ctx.local_world->acquire_writer())) {
+		case Logout::pending:
+			ctx.start_timer(std::chrono::milliseconds(50));
+			return;
+		case Logout::failed:
+			LOG_ERROR(ctx.logger, "Local position checkpoint failed for character {}", state.character_id);
+			ctx.state_update(ClientState::cs_session_closed);
+			return;
+		case Logout::saved:
+			break;
+	}
+	const auto position = state.local_entry->acknowledged_position();
+	LOG_INFO(ctx.logger, "Local logout checkpoint complete for character {} at ({}, {}, {})",
+	         state.character_id, position.x, position.y, position.z);
+	ConnectionCork cork(ctx.connection());
+	protocol::smsg_logout_response response;
+	response->result = protocol::LogoutResult::success;
+	response->speed = protocol::LogoutSpeed::instant;
+	ctx.send(response);
+	protocol::smsg_logout_complete complete;
+	ctx.send(complete);
+	ctx.state_update(ClientState::cs_character_list);
+}
+
 void poll_local_entry(ClientContext& ctx) {
 	auto& state = std::get<Context>(ctx.state_ctx);
+	if(ctx.local_world && state.state == State::saving_position) {
+		poll_local_logout(ctx);
+		return;
+	}
 	if(ctx.local_world && state.state == State::entered) {
 		state.movement_timer = false;
+		state.checkpoint_timer = false;
 		poll_local_motion(ctx);
 		return;
 	}
-	if(!ctx.local_world || (state.state != State::waiting_roster && state.state != State::waiting_world)) {
+	if(!ctx.local_world || (state.state != State::waiting_roster && state.state != State::waiting_world &&
+	                       state.state != State::validating_roster)) {
 		return;
 	}
 	if(std::chrono::steady_clock::now() >= state.deadline) {
@@ -283,15 +355,25 @@ void poll_local_entry(ClientContext& ctx) {
 			local_entry_failed(ctx);
 			return;
 		}
+		if(state.state == State::validating_roster) {
+			ctx.start_timer(std::chrono::milliseconds(50));
+			return;
+		}
 		using Poll = LocalPlayerEntry::Poll;
 		switch(state.local_entry->poll()) {
 			case Poll::failed:
 				local_entry_failed(ctx);
 				return;
 			case Poll::ready:
-				state.state = State::entered;
-				send_initial_world(ctx, state.local_entry->spawn(), true, state.local_entry->character().zone);
-				LOG_INFO(ctx.logger, "Local world entry acknowledged for character {}", state.character_id);
+				if(!ctx.account) {
+					local_entry_failed(ctx);
+					return;
+				}
+				// The map lease now excludes previous writers. Re-read the
+				// roster inside the original attempt deadline before spawning.
+				state.state = State::validating_roster;
+				request_local_roster(ctx, state);
+				ctx.start_timer(std::chrono::milliseconds(50));
 				return;
 			case Poll::pending:
 				break;
@@ -639,15 +721,14 @@ void handle_local_logout(ClientContext& ctx) {
 	if(auto result = protocol::deserialise(packet, ctx.stream()); !result) {
 		return ctx.stream_err(result);
 	}
-	ConnectionCork cork(ctx.connection());
-	protocol::smsg_logout_response response;
-	response->result = protocol::LogoutResult::success;
-	response->speed = protocol::LogoutSpeed::instant;
-	ctx.send(response);
-	protocol::smsg_logout_complete complete;
-	ctx.send(complete);
-	// No persistence yet; exit releases the lease and the map reaps it.
-	ctx.state_update(ClientState::cs_character_list);
+	auto& state = std::get<Context>(ctx.state_ctx);
+	if(!state.local_entry) {
+		ctx.state_update(ClientState::cs_session_closed);
+		return;
+	}
+	state.state = State::saving_position;
+	state.local_entry->begin_logout();
+	poll_local_logout(ctx);
 }
 
 void handle_logout_request(ClientContext& ctx) {
@@ -885,7 +966,18 @@ void handle_event(ClientContext& ctx, const Event& event) {
 void exit(ClientContext& ctx) {
 	if(ctx.local_world) {
 		ctx.cancel_timer();
-		std::get<Context>(ctx.state_ctx).local_entry.reset();
+		auto& state = std::get<Context>(ctx.state_ctx);
+		if(state.local_entry && (state.state == State::entered || state.state == State::saving_position) &&
+		   state.local_entry->bound_to(ctx.local_world->acquire())) {
+			// Never block session teardown. The character writer owns the save
+			// lease and logs backend failures; this only queues work.
+			auto save = state.local_entry->checkpoint_on_disconnect(ctx.local_world->acquire_writer());
+			if(save.valid() && save.wait_for(std::chrono::seconds(0)) == std::future_status::ready &&
+			   save.get() != map::LocalPositionWriter::Result::saved) {
+				LOG_ERROR(ctx.logger, "Local disconnect checkpoint refused for character {}", state.character_id);
+			}
+		}
+		state.local_entry.reset();
 	}
 }
 

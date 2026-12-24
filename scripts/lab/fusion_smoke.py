@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 """Boot and gracefully stop Fusion with only its discovery service enabled."""
 import argparse
 import configparser
