@@ -657,8 +657,8 @@ with the exact candidate built. Its real World Service probe places synthetic
 entities, observes proximity, replaces a player owner, retires one entity,
 moves to a different entity and shuts down. The separate CTest probe
 checks cross-map exclusion, stable ordering, capacity and stale ownership.
-Next: an opt-in declarative synthetic scenario loader before any gameplay
-interaction; no original client or asset-dependent testing.
+The declarative scene and interaction capabilities below build on this
+foundation; no original client or asset-dependent testing.
 
 ### M3: declarative static scenario seed (opt-in)
 
@@ -725,3 +725,23 @@ final progress and invalidation behavior; malformed objective definitions
 are tested by both the parser and actual service boot. This is original
 asset-free scenario research; no client rendering, NPC quests, rewards or
 combat protocol has been implemented or tested.
+
+
+### M3: scoped view projection
+
+A trusted in-process consumer can request a bounded delta of its current
+observable view through the map mailbox. The map owns one cursor per admitted
+player lifetime, independent of the full observation query. The first request,
+a changed radius, an explicit resync, and a replacement session return a reset
+with the entire observable window. The consumer clears its prior view on reset;
+otherwise it removes departed lifetime handles and applies added/changed entity
+snapshots. The returned ordered handle list, truncation flag and optional
+objective are the current authoritative view, including absent objectives.
+A removal means no longer in the bounded view, not necessarily global retirement.
+ID reuse produces an old-handle removal and a new-lifetime insertion. A suppressed
+or lost response requires an explicit resync before applying further deltas.
+Invalid, stale and unowned requests do not advance the baseline; detaching or
+reaping a session discards its cursor. No network protocol, rendering or client
+visibility is implemented here. The standalone and real-service fixtures verify
+initial/reset behavior, no-op observation, activation and objective progress,
+movement/retirement deltas, and session replacement.

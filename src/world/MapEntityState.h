@@ -66,6 +66,42 @@ struct EntityObservation {
     std::optional<ObjectiveProgress> objective = std::nullopt;
 };
 
+// A bounded projection of the observable view, not a world-entity lifecycle
+// event. An omitted entity may simply have left range or the nearest-N window.
+// Reset means the consumer replaces its view instead of applying removals.
+struct EntityViewDelta {
+    bool reset = false;
+    std::vector<EntityHandle> removed;
+    std::vector<EntitySnapshot> upserts;
+    std::vector<EntityHandle> order;
+    bool truncated = false;
+    std::optional<ObjectiveProgress> objective;
+};
+
+[[nodiscard]] inline EntityViewDelta project_entity_view(const EntityObservation* previous,
+                                                        const EntityObservation& current) {
+    EntityViewDelta delta;
+    delta.reset = previous == nullptr;
+    delta.truncated = current.truncated;
+    delta.objective = current.objective;
+    const auto find = [](const EntityObservation& view, EntityHandle handle) {
+        return std::find_if(view.entities.begin(),view.entities.end(),
+            [handle](const auto& e) { return e.handle == handle; });
+    };
+    if(previous) {
+        for(const auto& old : previous->entities) {
+            if(find(current,old.handle) == current.entities.end()) { delta.removed.push_back(old.handle); }
+        }
+    }
+    for(const auto& item : current.entities) {
+        delta.order.push_back(item.handle);
+        if(!previous) { delta.upserts.push_back(item); continue; }
+        const auto it = find(*previous,item.handle);
+        if(it == previous->entities.end() || *it != item) { delta.upserts.push_back(item); }
+    }
+    return delta;
+}
+
 class MapEntityState {
 public:
     enum class Placement { placed, unknown_map, invalid, duplicate, full };

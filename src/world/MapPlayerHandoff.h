@@ -29,7 +29,7 @@ public:
 		detached, not_owned, queue_full, stopped, invalid_position, moved, wrong_map, expired_scope,
 		entity_placed, entity_duplicate, entity_invalid, entity_full, entity_retired, entity_missing,
 		observed, invalid_radius, entity_activated, entity_already_active, entity_stale,
-		entity_too_far, entity_not_interactable, entity_prerequisite
+		entity_too_far, entity_not_interactable, entity_prerequisite, entity_delta
 	};
 
 	struct Reply {
@@ -43,6 +43,7 @@ public:
 		std::optional<PlayerState::Player> movement = std::nullopt;
 		std::optional<EntityObservation> observation = std::nullopt;
 		std::optional<EntitySnapshot> activated = std::nullopt;
+		std::optional<EntityViewDelta> delta = std::nullopt;
 	};
 
 	explicit PlayerHandoff(std::size_t capacity = 32) : capacity_(capacity) {}
@@ -94,6 +95,12 @@ public:
 		return enqueue({Operation::observe_entities, character_id, 0, {}, scope, {}, EntityKind::object, radius});
 	}
 
+	[[nodiscard]] std::future<Reply> observe_entity_delta(std::uint64_t character_id, float radius,
+		std::weak_ptr<const PlayerLease> scope, bool reset = false) {
+		return enqueue({Operation::observe_entity_delta, character_id, 0, {}, scope, {},
+						EntityKind::object, radius, {}, reset});
+	}
+
 	// The caller presents a handle from a prior observation. Only the live
 	// player's authoritative map and position determine whether it can act.
 	[[nodiscard]] std::future<Reply> activate_entity(std::uint64_t character_id, EntityHandle target,
@@ -130,7 +137,7 @@ public:
 	}
 
 private:
-	enum class Operation { enter, move, leave, place_entity, retire_entity, observe_entities, activate_entity };
+	enum class Operation { enter, move, leave, place_entity, retire_entity, observe_entities, activate_entity, observe_entity_delta };
 
 	struct Request {
 		Operation operation;
@@ -142,6 +149,7 @@ private:
 		EntityKind kind = EntityKind::object;
 		float radius = 0.f;
 		EntityHandle target{};
+		bool reset_view = false;
 	};
 
 	std::future<Reply> enqueue(Request request) {
@@ -202,6 +210,11 @@ private:
 				auto observation = players.observe_entities(request.subject_id, request.radius, request.scope);
 				return {observation ? Result::observed : Result::not_owned, std::nullopt,
 				        std::nullopt, std::nullopt, std::move(observation)};
+			}
+			case Operation::observe_entity_delta: {
+				if(!MapEntityState::valid_radius(request.radius)) { return {Result::invalid_radius}; }
+				auto delta = players.observe_entity_delta(request.subject_id,request.radius,request.scope,request.reset_view);
+				return {delta ? Result::entity_delta : Result::not_owned, {}, {}, {}, {}, {}, std::move(delta)};
 			}
 			case Operation::activate_entity: {
 				auto action = players.activate_entity(request.subject_id, request.target, request.scope);

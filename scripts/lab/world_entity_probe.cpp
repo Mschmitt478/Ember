@@ -40,6 +40,7 @@ int main() {
         auto reply = pending.get();
         require(reply.status == expected, "expected result");
         require(reply.observation.has_value() == (expected == Result::observed), "observation only on success");
+        require(reply.delta.has_value() == (expected == Result::entity_delta), "delta only on success");
         require(reply.activated.has_value() == (expected == Result::entity_activated || expected == Result::entity_already_active),
                 "activation snapshot only on success");
         return reply;
@@ -113,6 +114,71 @@ int main() {
     mailbox.close();
     require(canceled.get().status == Result::stopped && mailbox.place_entity(actor).get().status == Result::stopped,
             "close cancels observations and refuses placement");
+    // A single bounded viewer cursor follows the admitted session, not a
+    // caller-supplied snapshot or another player's lifetime.
+    {
+        PlayerState scene(maps);
+        PlayerHandoff view_mailbox(4);
+        auto first = std::make_shared<const PlayerLease>();
+        auto replacement_owner = std::make_shared<const PlayerLease>();
+        auto request = [&](std::future<PlayerHandoff::Reply> pending, Result expected) {
+            tick_players(scene,view_mailbox);
+            auto reply = pending.get();
+            require(reply.status == expected && reply.delta.has_value() == (expected == Result::entity_delta),
+                    "scoped projection response");
+            return reply.delta;
+        };
+        request(view_mailbox.place_entity(object),Result::entity_placed);
+        request(view_mailbox.place_entity(actor),Result::entity_placed);
+        request(view_mailbox.place_entity(far),Result::entity_placed);
+        request(view_mailbox.enter_scoped(4242,7,{},first),Result::attached);
+        const auto initial = request(view_mailbox.observe_entity_delta(7,5,first),Result::entity_delta);
+        require(initial->reset && initial->upserts.size()==2 && initial->removed.empty() && initial->order.size()==2,
+                "first observation provides full reset");
+        const auto object_handle = initial->order[0];
+        request(view_mailbox.observe_entity_delta(7,5,replacement_owner),Result::not_owned);
+        request(view_mailbox.observe_entity_delta(7,65,first),Result::invalid_radius);
+        auto same = request(view_mailbox.observe_entity_delta(7,5,first),Result::entity_delta);
+        require(!same->reset && same->upserts.empty() && same->removed.empty() && same->order==initial->order,
+                "unchanged view emits no redundant updates; failed requests do not change baseline");
+        request(view_mailbox.activate_entity(7,object_handle,first),Result::entity_activated);
+        auto activated = request(view_mailbox.observe_entity_delta(7,5,first),Result::entity_delta);
+        require(!activated->reset && activated->upserts.size()==1 && activated->upserts[0].active &&
+                activated->upserts[0].handle==object_handle && activated->removed.empty(),"activation updates exactly one lifetime");
+        request(view_mailbox.retire_entity(object.id),Result::entity_retired);
+        request(view_mailbox.place_entity(object),Result::entity_placed);
+        const auto reused = request(view_mailbox.observe_entity_delta(7,5,first),Result::entity_delta);
+        require(reused->removed==std::vector{object_handle} && reused->upserts.size()==1 &&
+                reused->upserts[0].handle.id==object.id && reused->upserts[0].handle!=object_handle && !reused->upserts[0].active,
+                "reused ID removes old lifetime and inserts fresh inactive lifetime");
+        request(view_mailbox.move_scoped(4242,7,{30,0,0,0},first),Result::moved);
+        auto moved = request(view_mailbox.observe_entity_delta(7,5,first),Result::entity_delta);
+        require(moved->removed.size()==2 && moved->upserts.size()==1 && moved->upserts[0].definition==far,
+                "movement emits departures and newly visible entities");
+        auto radius_change = request(view_mailbox.observe_entity_delta(7,64,first),Result::entity_delta);
+        require(radius_change->reset && radius_change->removed.empty() && radius_change->upserts.size()==3,"radius change resynchronizes");
+        auto resync = request(view_mailbox.observe_entity_delta(7,64,first,true),Result::entity_delta);
+        require(resync->reset && resync->upserts==radius_change->upserts,"explicit resync returns current complete view");
+        first.reset();
+        request(view_mailbox.enter_scoped(4242,7,{},replacement_owner),Result::attached);
+        auto current = request(view_mailbox.observe_entity_delta(7,64,replacement_owner),Result::entity_delta);
+        require(current->reset && current->upserts.size()==3 && current->removed.empty(),"replacement never inherits cursor");
+        for(std::uint64_t i=0;i<20;++i) {
+            request(view_mailbox.place_entity({6000+i,4242,{0,0,0},EntityKind::object}),Result::entity_placed);
+        }
+        const auto crowded = request(view_mailbox.observe_entity_delta(7,64,replacement_owner),Result::entity_delta);
+        require(crowded->truncated && crowded->order.size()==MapEntityState::max_observed &&
+                crowded->removed.size()==3 && crowded->upserts.size()==MapEntityState::max_observed,
+                "bounded view reports window changes, not global entity deletion");
+        request(view_mailbox.leave_scoped(7,replacement_owner),Result::detached);
+        request(view_mailbox.enter_scoped(4242,7,{},replacement_owner),Result::attached);
+        require(request(view_mailbox.observe_entity_delta(7,64,replacement_owner),Result::entity_delta)->reset,
+                "explicit detach clears the prior stream");
+        auto pending = view_mailbox.observe_entity_delta(7,64,replacement_owner);
+        view_mailbox.close();
+        require(pending.get().status==Result::stopped,"closed mailbox cancels view work");
+    }
+    std::cout << "PASS: scoped view projection emits bounded enter/update/leave changes and resets on new lifetime or resync. No client.\n";
     // Independent replay proves the scene state and its prerequisites are
     // deterministic. A retired unfinished step invalidates the objective.
     const auto replay = [&]() {

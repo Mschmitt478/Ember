@@ -117,22 +117,45 @@ bool exercise(ember::world::Service& world, const boost::program_options::variab
     if(!seed_view || definitions(*seed_view) != std::vector{seeded_second,seeded_object,seeded_actor} ||
        !seed_view->objective || *seed_view->objective != ObjectiveProgress{42,4242,0,2,false}) { return false; }
     std::cout << "PASS: real World Service loaded three declarative synthetic seed entities and ordered objective before publication. No client.\n";
+    const auto view_delta = [&](const std::shared_ptr<const PlayerLease>& scope, float radius, bool reset = false) -> std::optional<EntityViewDelta> {
+        auto future = mailbox->observe_entity_delta(9201,radius,scope,reset);
+        if(future.wait_for(2s) != std::future_status::ready) { return std::nullopt; }
+        auto reply = future.get();
+        return reply.status == Result::entity_delta ? std::move(reply.delta) : std::nullopt;
+    };
+    const auto initial_delta = view_delta(session,8);
+    const auto unchanged_delta = view_delta(session,8);
+    if(!initial_delta || !initial_delta->reset || initial_delta->upserts.size()!=3 ||
+       !unchanged_delta || unchanged_delta->reset || !unchanged_delta->upserts.empty() || !unchanged_delta->removed.empty() ||
+       !expect(mailbox->observe_entity_delta(9201,8,other),Result::not_owned)) { return false; }
     const auto last_handle = seed_view->entities[0].handle;
     const auto first_handle = seed_view->entities[1].handle;
     if(!expect(mailbox->activate_entity(9201,last_handle,session),Result::entity_prerequisite) ||
        !expect(mailbox->move_scoped(4242,9201,start,session),Result::moved) ||
        !expect(mailbox->activate_entity(9201,first_handle,session),Result::entity_activated)) { return false; }
+    const auto partial_delta = view_delta(session,8);
+    if(!partial_delta || partial_delta->reset || partial_delta->upserts.size()!=1 ||
+       partial_delta->upserts[0].handle!=first_handle || !partial_delta->upserts[0].active ||
+       partial_delta->objective != ObjectiveProgress{42,4242,1,2,false}) { return false; }
     const auto partial = view_goal();
     if(!partial || !partial->objective || *partial->objective != ObjectiveProgress{42,4242,1,2,false} ||
        !expect(mailbox->move_scoped(4242,9201,end,session),Result::moved) ||
        !expect(mailbox->activate_entity(9201,last_handle,session),Result::entity_activated) ||
        !expect(mailbox->activate_entity(9201,last_handle,session),Result::entity_already_active)) { return false; }
+    const auto finished_delta = view_delta(session,8);
+    if(!finished_delta || finished_delta->reset || finished_delta->upserts.size()!=1 ||
+       finished_delta->upserts[0].handle!=last_handle || !finished_delta->upserts[0].active ||
+       finished_delta->objective != ObjectiveProgress{42,4242,2,2,false}) { return false; }
     const auto completed = view_goal();
     if(!completed || !completed->objective || !completed->objective->complete() ||
        *completed->objective != ObjectiveProgress{42,4242,2,2,false} ||
        !expect(mailbox->retire_entity(seeded_object.id),Result::entity_retired) ||
        !expect(mailbox->retire_entity(seeded_actor.id),Result::entity_retired) ||
        !expect(mailbox->retire_entity(seeded_second.id),Result::entity_retired)) { return false; }
+    const auto retired_delta = view_delta(session,8);
+    if(!retired_delta || retired_delta->reset || retired_delta->removed.size()!=3 ||
+       !retired_delta->order.empty() || !retired_delta->upserts.empty()) { return false; }
+    std::cout << "PASS: real World Service projected initial view, no-op, activation updates, objective progress and view removal. No client.\n";
     std::cout << "PASS: ordered scenario replay rejected premature activation, progressed 0/2 -> 1/2 -> 2/2, and duplicate did not advance. No client.\n";
     const WorldEntity marker{8001,4242,{end.x,end.y,end.z},EntityKind::object};
     const WorldEntity actor{8002,4242,{end.x+1,end.y,end.z},EntityKind::actor};
@@ -168,6 +191,9 @@ bool exercise(ember::world::Service& world, const boost::program_options::variab
        !expect(mailbox->activate_entity(9201,marker_handle,stale),Result::not_owned)) {
         return false;
     }
+    const auto replacement_delta = view_delta(other,8);
+    if(!replacement_delta || !replacement_delta->reset || replacement_delta->removed.size()!=0 ||
+       replacement_delta->upserts.size()!=2) { return false; }
     auto next_owner = mailbox->observe_entities(9201,5,other);
     if(next_owner.wait_for(2s) != std::future_status::ready) { return false; }
     const auto next_view = next_owner.get();
